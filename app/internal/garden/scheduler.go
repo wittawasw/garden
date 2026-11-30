@@ -71,21 +71,32 @@ func (s *Scheduler) binary(agent string) string {
 	return s.codex
 }
 
-func (s *Scheduler) command(i Intent, session string) (string, []string, io.Reader) {
+func (s *Scheduler) command(i Intent, session string, standalone bool) ([]string, io.Reader) {
 	prompt := fmt.Sprintf("Garden intent: %s\nDesired outcome and constraints:\n%s\nOwner's acceptance command:\n%s\nMost recent checkpoint or owner instructions:\n%s\n\nMake a focused step toward the outcome in this worktree. Preserve existing changes. Do not commit, push, deploy, or work outside this worktree. Garden will run the acceptance check independently. End with a brief checkpoint describing what changed and what remains. If an owner decision or missing input prevents progress, end with a line beginning GARDEN_BLOCKED: and explain what you need.", i.Title, i.Goal, i.Check, i.Checkpoint)
+	prompt = i.Profile.instructions(i.Agent) + prompt
 	if i.Agent == "opencode" {
-		args := []string{"run", "--standalone", "--format", "json"}
+		args := []string{"run"}
+		if standalone {
+			args = append(args, "--standalone")
+		}
+		args = append(args, "--format", "json")
+		if i.Profile.Model != "" {
+			args = append(args, "--model", i.Profile.Model)
+		}
 		if session != "" {
 			args = append(args, "--session", session)
 		}
 		if i.Image != "" {
 			args = append(args, "--file", s.store.imagePath(i.Image))
 		}
-		return s.openCode, append(args, "--", prompt), nil
+		return append(args, "--", prompt), nil
 	}
 	args := []string{"--ask-for-approval", "never", "exec", "--json", "--sandbox", "workspace-write"}
 	if session != "" {
 		args = append(args, "resume")
+	}
+	if i.Profile.Model != "" {
+		args = append(args, "--model", i.Profile.Model)
 	}
 	if i.Image != "" {
 		args = append(args, "--image", s.store.imagePath(i.Image))
@@ -94,7 +105,7 @@ func (s *Scheduler) command(i Intent, session string) (string, []string, io.Read
 	if session != "" {
 		args = append(args, session)
 	}
-	return s.codex, append(args, "-"), strings.NewReader(prompt)
+	return append(args, "-"), strings.NewReader(prompt)
 }
 
 var errProcessAlive = errors.New("Garden could not confirm the process group stopped")
@@ -115,17 +126,17 @@ func stopGroup(group int) error {
 	return err
 }
 
-func (s *Scheduler) process(ctx context.Context, id int64, dir string, file *os.File, input io.Reader, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, input, file, file
-	for _, v := range cmd.Environ() {
-		if !strings.HasPrefix(v, "GARDEN_PASSWORD=") {
-			cmd.Env = append(cmd.Env, v)
-		}
-	}
+func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return stopGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = 2 * time.Second
+}
+
+func (s *Scheduler) process(ctx context.Context, id int64, dir string, file *os.File, input io.Reader, env []string, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, input, file, file
+	cmd.Env = runtimeEnvironment(cmd.Environ(), env)
+	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -180,12 +191,17 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 		a.Status = state
 		if state == "queued" {
 			a.Status = "retry"
+			if a.codexHold != nil {
+				a.Status = "quota"
+			}
 		}
 		due := int64(0)
-		if state == "queued" {
+		if state == "queued" && a.codexHold == nil {
 			due = time.Now().Add(time.Duration(1<<min(i.Attempts, 6)) * time.Second).Unix()
+		} else if state == "queued" {
+			due = time.Now().Unix()
 		}
-		return s.store.finish(a, state, reason, a.Summary, due)
+		return s.store.finish(a, state, reason, a.Summary, due, nil)
 	}
 	finishError := func(err error) error {
 		switch {
@@ -207,10 +223,72 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 	}
 	defer file.Close()
 	note := func(message string) { fmt.Fprintln(file, "\n[Garden] "+message) }
+	launch := runtimeLaunch{binary: s.binary(i.Agent), standalone: true, close: func() {}}
+	var runtime agentRuntime
+	if i.Profile.ID != 0 {
+		var err error
+		runtime, err = s.store.runtime(i.Agent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return finishError(errors.New("The agent's runtime is no longer registered."))
+		}
+		if err != nil {
+			return finishError(err)
+		}
+		launch, err = s.store.launch(ctx, runtime, p, i.Profile.Model)
+		if err != nil {
+			return finishError(err)
+		}
+	}
+	defer launch.close()
+	chatGPT := i.Agent == "codex" && runtime.AuthMode == "chatgpt"
+	const quotaReason = "Waiting for Codex quota. See Codex Usage for queue status."
+	if i.Agent == "codex" {
+		hold, err := s.store.codexQuotaHold()
+		if err != nil {
+			return finishError(err)
+		}
+		model := i.Profile.Model
+		if hold != nil {
+			model = hold.Model
+		}
+		if chatGPT {
+			quota, err := readCodexQuota(ctx, launch)
+			if ctx.Err() != nil {
+				return finishError(ctx.Err())
+			}
+			var observed bool
+			if err == nil {
+				now := time.Now()
+				a.codexHold, observed = quota.hold(now, model)
+				if observed && a.codexHold == nil && model != i.Profile.Model {
+					model = i.Profile.Model
+					a.codexHold, _ = quota.hold(now, model)
+				}
+				if a.codexHold != nil {
+					a.codexHold.Model = model
+				}
+			}
+			if !observed && hold != nil {
+				hold.RetryAt = time.Now().Add(codexQuotaRecheck).Unix()
+				a.codexHold = hold
+			}
+		} else if hold != nil {
+			a.codexHold = &codexHold{Model: hold.Model}
+		}
+		if a.codexHold != nil {
+			note(quotaReason)
+			return finish("queued", quotaReason)
+		}
+		if hold != nil {
+			if _, err := s.store.db.Exec("DELETE FROM codex_quota_holds WHERE runtime='codex'"); err != nil {
+				return finishError(err)
+			}
+		}
+	}
 	dir := s.store.workPath(i.ID)
 	if _, err = os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 		note("Preparing isolated Git worktree")
-		err = s.process(ctx, a.ID, p.Path, file, nil, "git", "worktree", "add", "--detach", dir, "HEAD")
+		err = s.process(ctx, a.ID, p.Path, file, nil, nil, "git", "worktree", "add", "--detach", dir, "HEAD")
 	}
 	if err != nil {
 		return finishError(fmt.Errorf("prepare worktree: %w", err))
@@ -225,9 +303,9 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 			return finishError(fmt.Errorf("save worktree base: %w", err))
 		}
 	}
-	name, args, input := s.command(i, a.Session)
-	note("Running " + i.Agent)
-	runErr := s.process(ctx, a.ID, dir, file, input, name, args...)
+	args, input := s.command(i, a.Session, launch.standalone)
+	note("Running " + i.AgentLabel())
+	runErr := s.process(ctx, a.ID, dir, file, input, launch.env, launch.binary, append(launch.options, args...)...)
 	result := readAgentLog(s.store.logPath(a.ID))
 	if result.session != "" {
 		a.Session = result.session
@@ -235,6 +313,21 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 	a.Summary = result.summary
 	if runErr == nil && result.failed {
 		runErr = errors.New("agent reported a failed turn")
+	}
+	if i.Agent == "codex" {
+		a.codexUsage = result.usage
+		if runErr != nil && result.quota {
+			if chatGPT {
+				quota, err := readCodexQuota(ctx, launch)
+				if err == nil {
+					a.codexHold, _ = quota.hold(time.Now(), i.Profile.Model)
+				}
+			}
+			if a.codexHold == nil {
+				a.codexHold = &codexHold{}
+			}
+			a.codexHold.Model = i.Profile.Model
+		}
 	}
 	if errors.Is(runErr, errProcessAlive) {
 		return finishError(runErr)
@@ -253,6 +346,10 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 	if err != nil {
 		return finishError(fmt.Errorf("record Git changes: %w", err))
 	}
+	if a.codexHold != nil {
+		note(quotaReason)
+		return finish("queued", quotaReason)
+	}
 	if runErr != nil {
 		note(runErr.Error())
 		if result.missingSession {
@@ -265,7 +362,7 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 	}
 
 	note("Running acceptance check: " + i.Check)
-	checkErr := s.process(ctx, a.ID, dir, file, nil, "/bin/sh", "-c", i.Check)
+	checkErr := s.process(ctx, a.ID, dir, file, nil, nil, "/bin/sh", "-c", i.Check)
 	if checkErr != nil {
 		note("Acceptance check failed: " + checkErr.Error())
 	}
@@ -287,8 +384,15 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 		return finish("blocked", result.blocked)
 	}
 	if checkErr == nil {
-		note("Acceptance check passed")
-		return finish("complete", "Acceptance check passed on the recorded Git tree.")
+		note("Acceptance check passed; applying verified changes to the project checkout")
+		a.Status = "complete"
+		return s.store.finish(a, "complete", integratedReason, a.Summary, 0, func() error {
+			err := integrateTree(ctx, p.Path, i.Base, after.tree)
+			if err != nil {
+				note(integrationBlockedReason(err))
+			}
+			return err
+		})
 	}
 	if changes.head == before.head && changes.tree == before.tree {
 		return finish("blocked", "The check failed and this attempt made no Git changes. Add a checkpoint before resuming.")
@@ -369,8 +473,9 @@ func (b *cappedBuffer) String() string {
 }
 
 type agentResult struct {
-	session, summary, blocked         string
-	failed, transient, missingSession bool
+	session, summary, blocked                string
+	failed, transient, missingSession, quota bool
+	usage                                    *codexTokens
 }
 
 func readAgentLog(path string) agentResult {
@@ -389,6 +494,9 @@ func readAgentLog(path string) agentResult {
 			Thread  string `json:"thread_id"`
 			Item    struct{ Type, Text string }
 			Part    struct{ Text string }
+			Usage   *codexTokens
+			Message string
+			Error   json.RawMessage
 		}
 		line := lines.Bytes()
 		if json.Unmarshal(line, &event) == nil {
@@ -405,9 +513,19 @@ func readAgentLog(path string) agentResult {
 				result.summary = clip(event.Part.Text, 4000)
 			case event.Type == "turn.failed" || event.Type == "error":
 				result.failed = true
+				result.quota = result.quota || codexQuotaError(event.Message) || codexQuotaError(string(event.Error))
+			case event.Type == "turn.completed" && event.Usage != nil:
+				if result.usage == nil {
+					result.usage = &codexTokens{}
+				}
+				result.usage.Input += event.Usage.Input
+				result.usage.Output += event.Usage.Output
 			}
 		}
 		lower := strings.ToLower(string(line))
+		if event.Type == "" && !json.Valid(line) {
+			result.quota = result.quota || codexQuotaError(lower)
+		}
 		if event.Type == "turn.failed" || event.Type == "error" || event.Type == "" {
 			result.transient = result.transient || strings.Contains(lower, "rate limit") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "temporarily unavailable")
 			result.missingSession = result.missingSession || strings.Contains(lower, "session not found") || strings.Contains(lower, "no rollout found")

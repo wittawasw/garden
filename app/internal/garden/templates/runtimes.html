@@ -1,0 +1,42 @@
+{{define "runtimes"}}
+<a href="/agents" class="back">AI Agents</a>
+<header class="page-header">
+ <h1>Runtimes</h1>
+ <a class="button primary" href="/runtimes/new">Add Runtime</a>
+</header>
+<section class="panel intent-panel">
+ <ul class="intent-list">
+  {{range .Runtimes}}
+  <li>
+   <div class="intent-name"><h3>{{.Label}}</h3><p class="mono">{{.Binary}}</p></div>
+   <div class="actions">
+    {{if .Registered}}<a class="button" href="/agents/runtimes/{{.Kind}}">Configure</a><a class="button primary" href="/agents/new?runtime={{.Kind}}">Create agent</a>
+    {{else}}<a class="button primary" href="/agents/runtimes/{{.Kind}}">Add runtime</a>{{end}}
+   </div>
+  </li>
+  {{end}}
+  {{range .RegisteredRuntimes}}
+  <li><div class="intent-name"><h3>{{.Name}}</h3><p class="mono path">{{.Executable}}</p></div></li>
+  {{end}}
+ </ul>
+</section>
+<section class="panel form-panel attempt-panel">
+ <h2>Codex Usage</h2>
+ <p>{{.CodexAttempts}} attempts across {{.CodexIntents}} intents</p>
+ <a class="button" href="/agents/codex/usage">View usage and quota</a>
+</section>
+{{end}}
+
+
+{{define "runtime-form"}}
+<a href="/runtimes" class="back">Runtimes</a>
+<header class="page-header"><h1>Add Runtime</h1></header>
+<section class="panel form-panel">{{template "error" .Error}}
+ <form class="form" method="post" action="/runtimes">
+  <input name="csrf" type="hidden" value="{{.CSRF}}">
+  <label>Runtime name<input name="name" value="{{.CustomRuntime.Name}}" maxlength="120" required autofocus></label>
+  <label>Executable<input name="executable" value="{{.CustomRuntime.Executable}}" class="mono" required></label>
+  <div class="actions"><button class="button primary" type="submit">Add Runtime</button><a class="button" href="/runtimes">Cancel</a></div>
+ </form>
+</section>
+{{end}}

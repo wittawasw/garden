@@ -1,5 +1,38 @@
 const output = document.querySelector("[data-live]");
 const directoryPicker = document.querySelector("[data-directory-picker]");
+const codexSignIn = document.querySelector("[data-codex-sign-in]");
+
+if (codexSignIn?.dataset.pending === "true") {
+  const status = codexSignIn.querySelector("[data-sign-in-status]");
+  const link = codexSignIn.querySelector("[data-sign-in-link]");
+  const code = codexSignIn.querySelector("[data-sign-in-code]");
+  const followSignIn = async () => {
+    try {
+      const response = await fetch(codexSignIn.dataset.codexSignIn);
+      if (response.redirected) {
+        window.location.assign(response.url);
+        return;
+      }
+      if (response.ok) {
+        const login = await response.json();
+        status.textContent = login.Status || "Start sign-in again.";
+        link.hidden = !login.URL;
+        if (login.URL) link.href = login.URL;
+        else link.removeAttribute("href");
+        code.textContent = login.Code;
+        code.hidden = !login.Code;
+        if (!login.Pending) {
+          if (login.Status === "Signed in with ChatGPT.") window.location.reload();
+          return;
+        }
+      }
+    } catch {
+      // Retry while the sign-in is in progress.
+    }
+    window.setTimeout(followSignIn, 1000);
+  };
+  followSignIn();
+}
 
 if (directoryPicker) {
   const { csrf, path } = directoryPicker.form.elements;

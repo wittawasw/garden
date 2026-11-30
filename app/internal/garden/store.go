@@ -2,6 +2,7 @@ package garden
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -21,20 +22,30 @@ type Store struct {
 }
 
 type Project struct {
-	ID         int64
-	Name, Path string
+	ID                   int64
+	Name, Path, AgentEnv string
 }
 
 type Intent struct {
 	ID, ProjectID, Due                                                              int64
 	Title, Goal, Check, Agent, Status, Checkpoint, Reason, Image, ProjectName, Base string
 	Attempts, Budget                                                                int
+	Profile                                                                         agentProfile
+}
+
+func (i Intent) AgentLabel() string {
+	if i.Profile.Name != "" {
+		return i.Profile.Name
+	}
+	return runtimeLabel(i.Agent)
 }
 
 type Attempt struct {
 	ID, IntentID, Started, Finished            int64
 	Status, Session, Head, Tree, Diff, Summary string
 	PGID                                       int
+	codexUsage                                 *codexTokens
+	codexHold                                  *codexHold
 }
 
 func Open(dir string) (*Store, error) {
@@ -73,10 +84,10 @@ func Open(dir string) (*Store, error) {
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 4 {
+	if tables != 8 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil
@@ -85,13 +96,17 @@ func (s *Store) checkSchema() error {
 func (s *Store) Close() { s.db.Close(); s.lock.Close() }
 
 const intentFields = `i.id, i.project_id, i.title, i.goal, i.check_cmd, i.agent, i.status, i.checkpoint,
-i.reason, i.image, i.attempts, i.budget, i.due, p.name, i.base`
+i.reason, i.image, i.attempts, i.budget, i.due, p.name, i.base, i.agent_profile`
 
 type scanner interface{ Scan(...any) error }
 
 func readIntent(row scanner) (Intent, error) {
 	var i Intent
-	err := row.Scan(&i.ID, &i.ProjectID, &i.Title, &i.Goal, &i.Check, &i.Agent, &i.Status, &i.Checkpoint, &i.Reason, &i.Image, &i.Attempts, &i.Budget, &i.Due, &i.ProjectName, &i.Base)
+	var profile string
+	err := row.Scan(&i.ID, &i.ProjectID, &i.Title, &i.Goal, &i.Check, &i.Agent, &i.Status, &i.Checkpoint, &i.Reason, &i.Image, &i.Attempts, &i.Budget, &i.Due, &i.ProjectName, &i.Base, &profile)
+	if err == nil && profile != "" {
+		err = json.Unmarshal([]byte(profile), &i.Profile)
+	}
 	return i, err
 }
 
@@ -118,7 +133,7 @@ func (s *Store) intent(id int64) (Intent, error) {
 }
 
 func (s *Store) projects() ([]Project, error) {
-	rows, err := s.db.Query("SELECT id,name,path FROM projects ORDER BY name,id")
+	rows, err := s.db.Query("SELECT id,name,path,agent_env FROM projects ORDER BY name,id")
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +141,7 @@ func (s *Store) projects() ([]Project, error) {
 	var projects []Project
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.AgentEnv); err != nil {
 			return nil, err
 		}
 		projects = append(projects, p)
@@ -177,12 +192,13 @@ func (s *Store) claim() (Intent, Project, Attempt, error) {
 	now := time.Now().Unix()
 	i, err := readIntent(tx.QueryRow(`SELECT `+intentFields+` FROM intents i JOIN projects p ON p.id=i.project_id
  WHERE i.status='queued' AND i.due<=? AND NOT EXISTS (SELECT 1 FROM intents WHERE status='interrupted')
- AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now))
+ AND NOT EXISTS (SELECT 1 FROM codex_quota_holds q WHERE q.runtime=i.agent AND (q.retry_at=0 OR q.retry_at>?))
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now, now))
 	if err != nil {
 		return i, Project{}, Attempt{}, err
 	}
 	p := Project{ID: i.ProjectID, Name: i.ProjectName}
-	if err = tx.QueryRow("SELECT path FROM projects WHERE id=?", p.ID).Scan(&p.Path); err != nil {
+	if err = tx.QueryRow("SELECT path,agent_env FROM projects WHERE id=?", p.ID).Scan(&p.Path, &p.AgentEnv); err != nil {
 		return i, p, Attempt{}, err
 	}
 	var a Attempt
@@ -205,7 +221,7 @@ func (s *Store) claim() (Intent, Project, Attempt, error) {
 	return i, p, a, tx.Commit()
 }
 
-func (s *Store) finish(a Attempt, state, reason, checkpoint string, due int64) error {
+func (s *Store) finish(a Attempt, state, reason, checkpoint string, due int64, integrate func() error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -223,12 +239,30 @@ func (s *Store) finish(a Attempt, state, reason, checkpoint string, due int64) e
 			state, reason, a.Status = "cancelled", "Cancelled by you.", "cancelled"
 		}
 	}
-	if _, err = tx.Exec(`UPDATE attempts SET status=?,finished=?,session=?,head=?,tree=?,diff=?,summary=? WHERE id=?`,
-		a.Status, time.Now().Unix(), a.Session, a.Head, a.Tree, a.Diff, a.Summary, a.ID); err != nil {
+	if state == "complete" && integrate != nil {
+		if err := integrate(); err != nil {
+			state, a.Status = "blocked", "integration-blocked"
+			reason = integrationBlockedReason(err)
+		}
+	}
+	var input, output any
+	if a.codexUsage != nil {
+		input, output = a.codexUsage.Input, a.codexUsage.Output
+	}
+	if _, err = tx.Exec(`UPDATE attempts SET status=?,finished=?,session=?,head=?,tree=?,diff=?,summary=?,codex_input_tokens=?,codex_output_tokens=? WHERE id=?`,
+		a.Status, time.Now().Unix(), a.Session, a.Head, a.Tree, a.Diff, a.Summary, input, output, a.ID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`UPDATE intents SET status=?,reason=?,due=?,checkpoint=CASE WHEN ?='' THEN checkpoint ELSE ? END WHERE id=?`,
-		state, reason, due, checkpoint, checkpoint, a.IntentID); err != nil {
+	refund := 0
+	if a.codexHold != nil {
+		if _, err = tx.Exec(`INSERT INTO codex_quota_holds(runtime,retry_at,model) VALUES ('codex',?,?)
+ ON CONFLICT(runtime) DO UPDATE SET retry_at=excluded.retry_at,model=excluded.model`, a.codexHold.RetryAt, a.codexHold.Model); err != nil {
+			return err
+		}
+		refund = 1
+	}
+	if _, err = tx.Exec(`UPDATE intents SET status=?,reason=?,due=?,attempts=attempts-?,checkpoint=CASE WHEN ?='' THEN checkpoint ELSE ? END WHERE id=?`,
+		state, reason, due, refund, checkpoint, checkpoint, a.IntentID); err != nil {
 		return err
 	}
 	return tx.Commit()

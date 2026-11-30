@@ -35,6 +35,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer web.Close()
 	if err = os.Unsetenv("GARDEN_PASSWORD"); err != nil {
 		return err
 	}

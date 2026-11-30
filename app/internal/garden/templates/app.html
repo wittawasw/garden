@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
+<title>{{if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if eq .Page "runtimes"}}Runtimes{{else if eq .Page "new-runtime"}}Add Runtime{{else if eq .Page "codex-usage"}}Codex Usage{{else if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime")}}AI Agents{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
 <link rel="stylesheet" href="/garden-assets/garden.css">
 <script src="/garden-assets/garden.js" defer></script>
 </head>
@@ -29,6 +29,7 @@
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span> Garden</a>
   <nav aria-label="Workspace">
    <a href="/" class="nav-link{{if and (eq .Page "dashboard") (not .Project.ID)}} selected{{end}}" {{if and (eq .Page "dashboard") (not .Project.ID)}}aria-current="page"{{end}}><span aria-hidden="true" class="nav-icon">▦</span> Overview</a>
+   <a href="/agents" class="nav-link{{if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime") (eq .Page "runtimes") (eq .Page "new-runtime") (eq .Page "codex-usage")}} selected{{end}}"><span aria-hidden="true" class="nav-icon">◇</span> AI Agents</a>
   </nav>
   <nav class="projects" aria-label="Projects">
    <div class="nav-heading"><span>Projects</span><a class="icon-button" href="/projects/new" aria-label="Add project" title="Add project">+</a></div>
@@ -44,10 +45,18 @@
  <main class="workspace" id="main">
   <div class="content">
    {{if .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
+   {{if and .CodexHold (ne .Page "codex-usage")}}<aside class="callout alert">Codex jobs are on hold. <a href="/agents/codex/usage">View quota status</a>.</aside>{{end}}
    {{if eq .Page "dashboard"}}{{template "dashboard" .}}{{end}}
    {{if eq .Page "project"}}{{template "project-form" .}}{{end}}
    {{if eq .Page "new"}}{{template "intent-form" .}}{{end}}
    {{if eq .Page "intent"}}{{template "detail" .}}{{end}}
+   {{if eq .Page "agents"}}{{template "agents" .}}{{end}}
+   {{if eq .Page "runtimes"}}{{template "runtimes" .}}{{end}}
+   {{if eq .Page "new-runtime"}}{{template "runtime-form" .}}{{end}}
+   {{if eq .Page "runtime"}}{{template "runtime" .}}{{end}}
+   {{if eq .Page "agent-runtime"}}{{template "agent-runtime" .}}{{end}}
+   {{if eq .Page "agent"}}{{template "agent" .}}{{end}}
+   {{if eq .Page "codex-usage"}}{{template "codex-usage" .}}{{end}}
   </div>
  </main>
 </div>
@@ -81,7 +90,7 @@
  <ul class="intent-list">
   {{range .Intents}}
   <li>
-   <div class="intent-name"><a href="/intents/{{.ID}}">{{.Title}}</a><p>{{if not $.Project.ID}}{{.ProjectName}} · {{end}}{{if eq .Agent "codex"}}Codex{{else}}OpenCode{{end}}</p>{{if .Reason}}<p class="reason">{{.Reason}}</p>{{end}}</div>
+   <div class="intent-name"><a href="/intents/{{.ID}}">{{.Title}}</a><p>{{if not $.Project.ID}}{{.ProjectName}} · {{end}}{{.AgentLabel}}</p>{{if .Reason}}<p class="reason">{{.Reason}}</p>{{end}}</div>
    <div class="intent-state">{{template "status" .Status}}{{if eq .Status "queued"}}<time class="meta">{{time .Due}}</time>{{end}}</div>
   </li>
   {{end}}
@@ -101,6 +110,16 @@
  </div>
  {{end}}
 </section>
+{{if .Project.ID}}
+<details class="panel card attempt-panel">
+ <summary>OpenCode environment</summary>
+ <form class="form settings-form" method="post" action="/projects/{{.Project.ID}}/agent-env">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Variable names<textarea name="agent_env" rows="2" maxlength="4096">{{.Project.AgentEnv}}</textarea><span class="help">Optional. Garden reads these variables from the registered project's .env file. Use AI Agents to store provider credentials.</span></label>
+  <button class="button" type="submit">Save environment</button>
+ </form>
+</details>
+{{end}}
 {{end}}
 
 {{define "status"}}<span class="status status-{{.}}"><span aria-hidden="true">{{if eq . "complete"}}✓{{else if or (eq . "blocked") (eq . "interrupted")}}!{{else if eq . "queued"}}◷{{else}}●{{end}}</span>{{label .}}</span>{{end}}
@@ -123,13 +142,13 @@
 {{define "intent-form"}}
 <a href="/" class="back">Overview</a>
 <header class="page-header"><div><h1>New intent</h1><p>Describe what you want Garden to accomplish.</p></div></header>
-{{if not .Projects}}<div class="callout">Add a <a href="/projects/new">project</a> to create an intent.</div>{{else}}
+{{if not .Projects}}<div class="callout">Add a <a href="/projects/new">project</a> to create an intent.</div>{{else if not .Agents}}<div class="callout"><a href="/agents">Create an agent</a> for Codex CLI or OpenCode CLI to create an intent.</div>{{else}}
 <section class="panel form-panel">{{template "error" .Error}}
 <form class="form" method="post" action="/intents" enctype="multipart/form-data">
  <input name="csrf" type="hidden" value="{{.CSRF}}">
  <div class="form-grid">
   <label>Project<select name="project" required><option value="">Select a project</option>{{range .Projects}}<option value="{{.ID}}" {{if eq .ID $.Intent.ProjectID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
-  <label>Agent<select name="agent"><option value="codex" {{if eq .Intent.Agent "codex"}}selected{{end}}>Codex CLI</option><option value="opencode" {{if eq .Intent.Agent "opencode"}}selected{{end}}>OpenCode CLI</option></select></label>
+  <label>Agent<select name="agent" required><option value="">Select an agent</option>{{range .Agents}}<option value="{{.ID}}" {{if eq .ID $.Intent.Profile.ID}}selected{{end}}>{{.Name}} · {{runtimeLabel .Runtime}} · {{.Model}}</option>{{end}}</select></label>
  </div>
  <label>Title<input name="title" value="{{.Intent.Title}}" maxlength="150" required></label>
  <label>Outcome and constraints<textarea name="goal" rows="5" maxlength="20000" required>{{.Intent.Goal}}</textarea></label>
@@ -148,17 +167,20 @@
 {{$i := .Intent}}
 <a href="/projects/{{$i.ProjectID}}" class="back">{{$i.ProjectName}}</a>
 <header class="page-header">
- <div><h1>{{$i.Title}}</h1><div class="heading-meta">{{template "status" $i.Status}}<span>{{if eq $i.Agent "codex"}}Codex CLI{{else}}OpenCode CLI{{end}}</span><span>{{$i.Attempts}} / {{$i.Budget}} attempts</span></div></div>
+ <div><h1>{{$i.Title}}</h1><div class="heading-meta">{{template "status" $i.Status}}<span>{{$i.AgentLabel}}</span>{{if $i.Profile.Model}}<span>{{$i.Profile.Model}}</span>{{end}}<span>{{$i.Attempts}} / {{$i.Budget}} attempts</span></div></div>
  <form class="actions" method="post" action="/intents/{{$i.ID}}/control">
   <input name="csrf" type="hidden" value="{{.CSRF}}">
   {{if eq $i.Status "draft"}}<button class="button primary" name="action" value="start">Queue intent</button>{{end}}
-  {{if or (eq $i.Status "blocked") (eq $i.Status "paused")}}<button class="button primary" name="action" value="start">{{if ge $i.Attempts $i.Budget}}Resume with 4 more attempts{{else}}Resume{{end}}</button>{{end}}
+  {{$attempt := indexOrNil .Attempts}}
+  {{if and (eq $i.Status "blocked") $attempt (eq $attempt.Status "integration-blocked")}}
+   <button class="button primary" name="action" value="integrate">Retry integration</button>
+  {{else if or (eq $i.Status "blocked") (eq $i.Status "paused")}}<button class="button primary" name="action" value="start">{{if ge $i.Attempts $i.Budget}}Resume with 4 more attempts{{else}}Resume{{end}}</button>{{end}}
   {{if or (eq $i.Status "queued") (eq $i.Status "running")}}<button class="button" name="action" value="pause">Pause</button>{{end}}
   {{if or (eq $i.Status "draft") (eq $i.Status "queued") (eq $i.Status "running") (eq $i.Status "paused") (eq $i.Status "blocked") (eq $i.Status "pausing")}}<button class="button" name="action" value="cancel">Cancel intent</button>{{end}}
  </form>
 </header>
 {{if $i.Reason}}<p class="callout{{if or (eq $i.Status "blocked") (eq $i.Status "interrupted")}} alert{{end}}">{{$i.Reason}}</p>{{end}}
-{{if eq $i.Status "queued"}}<p class="queued-time">Eligible to run {{time $i.Due}}.</p>{{end}}
+{{if and (eq $i.Status "queued") (not (and (eq $i.Agent "codex") .CodexHold))}}<p class="queued-time">Eligible to run {{time $i.Due}}.</p>{{end}}
 {{if eq $i.Status "interrupted"}}
 <form class="panel recovery" method="post" action="/intents/{{$i.ID}}/control">
  <input name="csrf" type="hidden" value="{{.CSRF}}">

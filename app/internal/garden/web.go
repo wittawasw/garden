@@ -40,8 +40,12 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 			return "Needs attention"
 		case "interrupted":
 			return "Recovery needed"
+		case "integration-blocked":
+			return "Integration blocked"
 		case "retry":
 			return "Retry queued"
+		case "quota":
+			return "Quota hold"
 		default:
 			if status == "" {
 				return ""
@@ -55,15 +59,18 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 		}
 		return &items[0]
 	},
-	"active": func(status string) bool { return status == "running" || status == "pausing" || status == "cancelling" },
+	"active":       func(status string) bool { return status == "running" || status == "pausing" || status == "cancelling" },
+	"runtimeLabel": runtimeLabel,
+	"agentFormURL": agentFormURL,
 }).ParseFS(assets, "templates/*.html"))
 
 type Web struct {
-	s         *Store
-	scheduler *Scheduler
-	username  string
-	password  []byte
-	picker    sync.Mutex
+	s          *Store
+	scheduler  *Scheduler
+	username   string
+	password   []byte
+	picker     sync.Mutex
+	codexLogin codexLogin
 }
 
 func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, error) {
@@ -86,6 +93,18 @@ type viewData struct {
 	Attempts                                  []Attempt
 	Running, Queued, NeedsAttention, Verified int
 	LastOutput                                string
+	Notice                                    string
+	Runtimes                                  []runtimeView
+	Runtime                                   runtimeView
+	AgentEdit                                 agentProfile
+	Agents                                    []agentProfile
+	Models                                    []string
+	Login                                     codexLoginAttempt
+	CodexUsage                                codexUsageView
+	CodexHold                                 *codexHold
+	RegisteredRuntimes                        []Runtime
+	CustomRuntime                             Runtime
+	CodexAttempts, CodexIntents               int
 }
 
 func (w *Web) Register(mux *http.ServeMux) {
@@ -107,6 +126,14 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /intents/{id}/live", w.auth(w.live))
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
+	w.registerAgents(mux)
+	mux.HandleFunc("GET /ai-agents", w.auth(w.agentsPage))
+	mux.HandleFunc("GET /agents/runtime", w.auth(w.runtimes))
+	mux.HandleFunc("GET /runtimes", w.auth(w.runtimes))
+	mux.HandleFunc("GET /runtimes/new", w.auth(w.newRuntime))
+	mux.HandleFunc("POST /runtimes", w.auth(w.createRuntime))
+	mux.HandleFunc("GET /agents/codex/usage", w.auth(w.codexUsagePage))
+	mux.HandleFunc("POST /agents/codex/usage/release", w.auth(w.releaseCodexQuota))
 }
 
 func (w *Web) render(rw http.ResponseWriter, status int, data viewData) {
@@ -254,6 +281,9 @@ func (w *Web) page(page, csrf string) (viewData, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
+	if err == nil {
+		data.CodexHold, err = w.s.codexQuotaHold()
+	}
 	return data, err
 }
 
@@ -343,24 +373,36 @@ func (w *Web) createProject(rw http.ResponseWriter, r *http.Request, csrf string
 
 func (w *Web) newIntent(rw http.ResponseWriter, r *http.Request, csrf string) {
 	d, err := w.page("new", csrf)
+	if err == nil {
+		d.Agents, err = w.s.profiles(false)
+	}
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
 	d.Intent.ProjectID = idValue(r.URL.Query().Get("project"))
-	d.Intent.Agent = "codex"
 	d.Intent.Budget = 4
 	w.render(rw, 200, d)
 }
 
 func (w *Web) createIntent(rw http.ResponseWriter, r *http.Request, csrf string) {
 	d, err := w.page("new", csrf)
+	if err == nil {
+		d.Agents, err = w.s.profiles(false)
+	}
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
 	i := Intent{ProjectID: idValue(r.PostForm.Get("project")), Title: strings.TrimSpace(r.PostForm.Get("title")),
-		Goal: strings.TrimSpace(r.PostForm.Get("goal")), Check: strings.TrimSpace(r.PostForm.Get("check")), Agent: r.PostForm.Get("agent")}
+		Goal: strings.TrimSpace(r.PostForm.Get("goal")), Check: strings.TrimSpace(r.PostForm.Get("check"))}
+	profileID := idValue(r.PostForm.Get("agent"))
+	for _, p := range d.Agents {
+		if p.ID == profileID {
+			i.Profile, i.Agent = p, p.Runtime
+			break
+		}
+	}
 	i.Budget, _ = strconv.Atoi(r.PostForm.Get("budget"))
 	d.Intent = i
 	valid := false
@@ -368,8 +410,8 @@ func (w *Web) createIntent(rw http.ResponseWriter, r *http.Request, csrf string)
 		valid = valid || p.ID == i.ProjectID
 	}
 	if !valid || i.Title == "" || len(i.Title) > 150 || i.Goal == "" || len(i.Goal) > 20000 || i.Check == "" || len(i.Check) > 3000 ||
-		(i.Agent != "codex" && i.Agent != "opencode") || i.Budget < 1 || i.Budget > 12 {
-		d.Error = "Enter a project, title, outcome, acceptance command, CLI, and attempt limit from 1 to 12."
+		i.Profile.ID == 0 || i.Budget < 1 || i.Budget > 12 {
+		d.Error = "Enter a project, title, outcome, acceptance command, agent, and attempt limit from 1 to 12."
 		w.render(rw, 400, d)
 		return
 	}
@@ -383,8 +425,8 @@ func (w *Web) createIntent(rw http.ResponseWriter, r *http.Request, csrf string)
 	if r.PostForm.Get("action") == "queue" {
 		state = "queued"
 	}
-	result, err := w.s.db.Exec(`INSERT INTO intents(project_id,title,goal,check_cmd,agent,budget,image,status,due)
- VALUES(?,?,?,?,?,?,?,?,?)`, i.ProjectID, i.Title, i.Goal, i.Check, i.Agent, i.Budget, attachment, state, time.Now().Unix())
+	result, err := w.s.db.Exec(`INSERT INTO intents(project_id,title,goal,check_cmd,agent,budget,image,status,due,agent_profile)
+ VALUES(?,?,?,?,?,?,?,?,?,?)`, i.ProjectID, i.Title, i.Goal, i.Check, i.Agent, i.Budget, attachment, state, time.Now().Unix(), profileSnapshot(i.Profile))
 	if err != nil {
 		if attachment != "" {
 			_ = os.Remove(w.s.imagePath(attachment))
@@ -485,6 +527,11 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 		case "running", "pausing":
 			state = "cancelling"
 		}
+	case "integrate":
+		if err := w.s.retryIntegration(r.Context(), i.ID); err != nil {
+			w.fail(rw, err)
+			return
+		}
 	case "recover":
 		if i.Status == "interrupted" && r.PostForm.Get("confirmed") == "yes" {
 			var pgid int
@@ -503,7 +550,23 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 		http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 		return
 	}
-	result, err := w.s.db.Exec("UPDATE intents SET status=?,reason=?,due=?,budget=? WHERE id=? AND status=?", state, reason, time.Now().Unix(), budget, id, i.Status)
+	if state == "queued" && i.Status == "draft" && i.Profile.ID != 0 {
+		p, err := w.s.profile(i.Profile.ID)
+		if errors.Is(err, sql.ErrNoRows) || p.Archived {
+			http.Error(rw, "Restore this agent before queuing the draft.", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		i.Profile = p
+	}
+	profile := ""
+	if i.Profile.ID != 0 {
+		profile = profileSnapshot(i.Profile)
+	}
+	result, err := w.s.db.Exec("UPDATE intents SET status=?,reason=?,due=?,budget=?,agent_profile=? WHERE id=? AND status=?", state, reason, time.Now().Unix(), budget, profile, id, i.Status)
 	if err != nil {
 		w.fail(rw, err)
 		return

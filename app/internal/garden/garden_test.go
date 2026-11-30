@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -133,11 +134,68 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 		history[0].Head == "" || history[0].Tree == "" || !strings.Contains(history[0].Diff, "+passed") {
 		t.Fatalf("unexpected attempt history: %+v", history)
 	}
-	if _, err = os.Stat(filepath.Join(repo, "result.txt")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("registered checkout was modified: %v", err)
+	result, err := os.ReadFile(filepath.Join(repo, "result.txt"))
+	if err != nil || string(result) != "passed\n" {
+		t.Fatalf("expected verified result in the project checkout, got %q: %v", result, err)
 	}
 	if err = exec.Command("git", "-C", repo, "cat-file", "-e", "refs/garden/snapshots/"+history[0].Tree).Run(); err != nil {
 		t.Fatalf("verified snapshot was not retained: %v", err)
+	}
+}
+
+func TestIntegrationConflictPreservesCheckoutAndCanBeRetried(t *testing.T) {
+	store, _ := testStore(t)
+	repo := repository(t)
+	result := filepath.Join(repo, "result.txt")
+	binaryResult := filepath.Join(repo, "verified.bin")
+	if err := os.WriteFile(result, []byte("owner edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := insertIntent(t, store, repo, "Build fixture", "codex", "test -f verified.bin")
+	binary := fakeCLI(t, `
+cat >/dev/null
+printf verified > result.txt
+printf '\000\377' > verified.bin
+`)
+	scheduler, err := NewScheduler(store, binary, binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startScheduler(t, scheduler)
+	if i := waitForIntent(t, store, id, "blocked"); !strings.Contains(i.Reason, "Integration is blocked") {
+		t.Fatalf("unexpected blocker: %s", i.Reason)
+	}
+	if data, err := os.ReadFile(result); err != nil || string(data) != "owner edit" {
+		t.Fatalf("project edit changed: %q, %v", data, err)
+	}
+	if _, err := os.Stat(binaryResult); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("patch was partially applied: %v", err)
+	}
+	if err := os.Remove(result); err != nil {
+		t.Fatal(err)
+	}
+	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux, cookie, csrf := loginTest(t, web)
+	form := url.Values{"csrf": {csrf}, "action": {"integrate"}}.Encode()
+	req := httptest.NewRequest("POST", fmt.Sprintf("/intents/%d/control", id), strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("retry response: %d %s", response.Code, response.Body.String())
+	}
+	if i := waitForIntent(t, store, id, "complete"); i.Attempts != 1 {
+		t.Fatalf("integration retried the agent: %+v", i)
+	}
+	if data, err := os.ReadFile(binaryResult); err != nil || string(data) != "\x00\xff" {
+		t.Fatalf("binary result: %q, %v", data, err)
+	}
+	if staged, err := exec.Command("git", "-C", repo, "diff", "--cached", "--name-only").Output(); err != nil || len(staged) != 0 {
+		t.Fatalf("integration modified the index: %q, %v", staged, err)
 	}
 }
 
@@ -241,7 +299,10 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux, cookie, _ := loginTest(t, web)
+	mux, cookie, csrf := loginTest(t, web)
+	runtimeForm := url.Values{
+		"csrf": {csrf}, "name": {"Team Runtime"}, "executable": {"/tools/team-runtime"},
+	}.Encode()
 	for _, test := range []struct {
 		method, path, body string
 		signedIn           bool
@@ -250,6 +311,17 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	}{
 		{"GET", "/", "", false, 303, "/login"},
 		{"GET", "/", "", true, 200, "Tracked intent"},
+		{"GET", "/agents", "", true, 200, "Go to Runtimes"},
+		{"GET", "/ai-agents", "", true, 200, `href="/agents/new">New Agent</a>`},
+		{"GET", "/agents/new", "", false, 303, "/login"},
+		{"GET", "/agents/new", "", true, 200, "Register a runtime to create an agent."},
+		{"GET", "/agents/runtime", "", false, 303, "/login"},
+		{"GET", "/agents/runtime", "", true, 200, "<h2>Codex Usage</h2>"},
+		{"GET", "/runtimes", "", true, 200, "Codex CLI"},
+		{"GET", "/runtimes/new", "", true, 200, "Add Runtime"},
+		{"POST", "/runtimes", "", true, 403, "Invalid form token"},
+		{"POST", "/runtimes", runtimeForm, true, 303, "/runtimes"},
+		{"GET", "/runtimes", "", true, 200, "Team Runtime"},
 		{"GET", "/projects/new", "", true, 200, "Choose folder"},
 		{"POST", "/projects/choose-directory", "", false, 303, "/login"},
 		{"POST", "/projects/choose-directory", "", true, 403, "Invalid form token"},
@@ -267,6 +339,10 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		content := result.Body.String()
 		if test.code == http.StatusSeeOther {
 			content = result.Header().Get("Location")
+		}
+		if strings.Contains(content, `href="/agents/codex/usage" class="nav-link`) ||
+			((test.path == "/agents" || test.path == "/ai-agents") && strings.Contains(content, "Codex CLI")) {
+			t.Fatalf("unexpected sidebar link or runtime list on %s", test.path)
 		}
 		if result.Code != test.code || !strings.Contains(content, test.contains) {
 			t.Fatalf("%s %s: HTTP %d, expected %d and %q: %s", test.method, test.path, result.Code, test.code, test.contains, result.Body.String())

@@ -1,0 +1,54 @@
+{{define "codex-usage"}}
+<a href="/runtimes" class="back">Runtimes</a>
+<header class="page-header">
+ <h1>Codex Usage</h1>
+ <a class="button" href="/agents/codex/usage">Refresh</a>
+</header>
+{{with .CodexHold}}
+<div class="callout alert" role="status">
+ {{if .RetryAt}}
+ Codex jobs are on hold. Quota will be rechecked on dispatch after {{time .RetryAt}}.
+ {{else}}
+ <p>Codex jobs are on hold. Release the queue after restoring quota.</p>
+ <form method="post" action="/agents/codex/usage/release">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="button" type="submit">Release Codex queue</button>
+ </form>
+ {{end}}
+</div>
+{{end}}
+<section class="panel">
+ <header class="panel-header"><h2>ChatGPT quota</h2></header>
+ {{with .CodexUsage.QuotaNotice}}<p class="card muted">{{.}}</p>{{end}}
+ {{range .CodexUsage.Buckets}}
+ <div class="card quota-bucket">
+  <h2>{{.Label}}</h2>
+  {{if or .SpendControlReached .RateLimitReachedType}}<p class="muted">Account reports a limit for this bucket.</p>{{end}}
+  {{range .Windows}}
+  <div class="usage-row">
+   <span>{{.Duration}}{{if .ResetsAt}}<small>Resets {{time .ResetsAt}}</small>{{end}}</span>
+   <meter aria-label="{{.Duration}} remaining" value="{{.RemainingPercent}}" max="100"></meter>
+   <strong>{{.RemainingPercent}}% remaining</strong>
+  </div>
+  {{else}}<p class="muted">Quota window data unavailable.</p>{{end}}
+ </div>
+ {{end}}
+</section>
+<section class="panel attempt-panel">
+ <header class="panel-header"><h2>Garden token usage</h2><span class="muted">Last 30 days · UTC</span></header>
+ {{if .CodexUsage.Days}}
+ <div class="card">
+  <p class="muted">Input and output tokens reported by completed Codex turns in Garden.</p>
+  <ul class="usage-days">
+   {{range .CodexUsage.Days}}
+   <li class="usage-row">
+    <time datetime="{{.Date}}">{{.Date}}</time>
+    <meter aria-label="Tokens on {{.Date}}" value="{{.Tokens}}" max="{{$.CodexUsage.PeakTokens}}"></meter>
+    <strong>{{.Tokens}} tokens</strong>
+   </li>
+   {{end}}
+  </ul>
+ </div>
+ {{else}}<p class="card muted">No recorded Codex token usage in the last 30 days.</p>{{end}}
+</section>
+{{end}}

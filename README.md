@@ -4,7 +4,7 @@ Garden is a single-user dashboard for following development intents across local
 
 ## Run locally
 
-Use macOS or Linux with Go 1.22+, Ruby with Bundler, Git, and a C compiler for the SQLite driver. Install and authenticate the CLIs you use before queuing an intent. OpenCode must support `opencode run --standalone --format json`, which isolates Garden runs from your interactive OpenCode service.
+Use macOS or Linux with Go 1.22+, Ruby with Bundler, Git, and a C compiler for the SQLite driver. Install the CLIs you plan to register in Garden.
 
 ```sh
 bundle install
@@ -18,14 +18,25 @@ Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on lo
 - Run Garden from the repository root. `make run` runs the Ruby migrations before starting the server. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
 - Set `GARDEN_DATA_DIR` to use another local directory. Relative paths are resolved from the working directory.
 - `PORT` changes the port. The default is `8080`.
-- `GARDEN_CODEX` and `GARDEN_OPENCODE` override the command paths.
+- `GARDEN_CODEX` and `GARDEN_OPENCODE` set the initial executable paths shown in the runtime form.
+
+## Set up AI agents
+
+1. Open **AI Agents**, select **Go to Runtimes**, and register each CLI once. For Codex, choose **Sign in with ChatGPT** and complete the browser flow. Use a device code when the browser cannot reach the Codex callback.
+2. For OpenCode, paste the shared `opencode.json` in its runtime settings. Garden stores inline credentials in owner-only files and shows references in the editor. Existing OpenCode environment and file references are preserved. You can also use the separate credential form for providers that expose a `/models` endpoint.
+3. Create a named agent under the runtime, pick a model, and enter its prompt and any installed skill names. Create multiple agents to reuse the same runtime with different settings.
+4. To supply OpenCode environment variables, open the registered project's **OpenCode environment** settings and list the names to load from its `.env`. The shared config can reference these using `{env:NAME}`.
+
+Garden stores managed credential values in owner-only files under its data directory. The web UI shows only credential status.
+
+**Codex Usage** on the **Runtimes** page shows ChatGPT quota windows and 30 days of token usage recorded by Garden from completed Codex turns. When Codex reaches quota, Garden holds the Codex queue and preserves the worktree, session, and remaining attempt budget. Garden rechecks quota before resuming after a reported reset. For holds that require manual release, use **Release Codex queue** after restoring quota.
 
 ## Run an intent
 
 1. Use **Choose folder** to register a local Git repository with an initial commit. On Linux, the desktop dialog requires Zenity or KDialog.
-2. Enter an outcome, constraints, a check command such as `go test ./...`, an agent, and an attempt limit. Attach an image if useful.
+2. Enter an outcome, constraints, a check command such as `go test ./...`, a named agent, and an attempt limit. Attach an image if useful. The model, prompt, and skill selection are saved when the intent is queued so retries use the same agent settings.
 3. Save a draft or queue the intent. Garden creates a detached worktree from the project's HEAD. It serializes runs and preserves each worktree across attempts.
-4. Watch output and review the saved checkpoint, acceptance result, Git diff, and checked tree. A successful check verifies the recorded tree. Garden leaves the worktree available for review and integration.
+4. Watch output and review the saved checkpoint, acceptance result, Git diff, and checked tree. A successful check applies the verified changes to the registered project checkout without staging or committing them. Garden keeps the intent worktree for review. If checkout changes conflict, resolve them in the project and select **Retry integration** to apply the same verified changes.
 
 Garden backs off before retrying and pauses on stalled work, an explicit agent blocker, or an exhausted budget. If a process was interrupted by an unexpected shutdown, verify that it stopped and use **Release scheduler** before resuming. Garden will hold the queue until that recovery is resolved. A normal shutdown stops the active process group and preserves its progress. Each captured tree is retained under a local Git ref in `refs/garden/snapshots/`.
 

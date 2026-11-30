@@ -23,6 +23,9 @@ func TestAssistantStreamsProjectLookupAndDraft(t *testing.T) {
 		if e := json.NewDecoder(r.Body).Decode(&payload); e != nil {
 			t.Error(e)
 		}
+		if len(payload.Messages) == 0 || payload.Messages[0].Content != "Test assistant prompt" {
+			t.Error("missing configured system prompt")
+		}
 		name, args := "list_projects", "{}"
 		if turns == 1 {
 			last := payload.Messages[len(payload.Messages)-1]
@@ -40,21 +43,35 @@ func TestAssistantStreamsProjectLookupAndDraft(t *testing.T) {
 	}))
 	defer provider.Close()
 	web := Web{s: store}
+	disableMCP := func(want int) {
+		req := httptest.NewRequest("POST", "/settings/mcp/internal", nil)
+		req.PostForm = url.Values{"action": {"disable"}}
+		out := httptest.NewRecorder()
+		web.settingsPage(out, req, "csrf")
+		if out.Code != want {
+			t.Fatalf("disable MCP: %d, want %d", out.Code, want)
+		}
+	}
+	disableMCP(303)
 	for _, step := range []struct {
 		route string
 		form  url.Values
 	}{
-		{"provider", url.Values{"name": {"Local"}, "endpoint": {provider.URL + "/v1"}}},
-		{"agent", url.Values{"name": {"Assistant"}, "model": {"test"}, "provider": {"1"}}},
-		{"assign", url.Values{"agent": {"1"}}},
+		{"/assistant/provider", url.Values{"name": {"Local"}, "endpoint": {provider.URL + "/v1"}}},
+		{"/settings/assistant", url.Values{"enabled": {"on"}, "model": {"test"}, "provider": {"1"}, "prompt": {"Test assistant prompt"}}},
 	} {
-		r := httptest.NewRequest("POST", "/assistant/"+step.route, nil)
+		r := httptest.NewRequest("POST", step.route, nil)
 		r.PostForm = step.form
 		w := httptest.NewRecorder()
 		web.assistantSettings(w, r, "csrf")
 		if w.Code != 303 {
 			t.Fatalf("setup %s: %d %s", step.route, w.Code, w.Body.String())
 		}
+	}
+	disableMCP(409)
+	var enabled bool
+	if err := store.db.QueryRow("SELECT enabled FROM mcp_resources WHERE name='internal'").Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("expected enabled MCP after assignment: %v", err)
 	}
 	if _, err := store.db.Exec("INSERT INTO projects(name,path) VALUES('Project A','/project-a')"); err != nil {
 		t.Fatal(err)
@@ -76,11 +93,28 @@ func TestAssistantStreamsProjectLookupAndDraft(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Execution agent") {
 		t.Fatalf("draft page: %d", w.Code)
 	}
+	req := httptest.NewRequest("POST", "/assistant/disable", nil)
+	out := httptest.NewRecorder()
+	web.assistantSettings(out, req, "csrf")
+	if out.Code != 303 {
+		t.Fatal(out.Body.String())
+	}
+	disableMCP(303)
+	mux := http.NewServeMux()
+	web.RegisterMCP(mux, "test")
+	req = httptest.NewRequest("POST", "http://localhost/mcp", nil)
+	req.Header.Set("Authorization", "Bearer test")
+	out = httptest.NewRecorder()
+	mux.ServeHTTP(out, req)
+	if out.Code != 503 {
+		t.Fatalf("disabled MCP returned %d", out.Code)
+	}
 }
 
 func TestGardenMCPDiscovery(t *testing.T) {
 	m := http.NewServeMux()
-	web := Web{}
+	store, _ := testStore(t)
+	web := Web{s: store}
 	web.RegisterMCP(m, "test-token")
 	for _, method := range []string{"initialize", "tools/list", "ping"} {
 		req := httptest.NewRequest("POST", "http://localhost:8080/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, method)))

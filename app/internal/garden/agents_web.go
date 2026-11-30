@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,7 +27,8 @@ func (w *Web) registerAgents(mux *http.ServeMux) {
 	mux.HandleFunc("GET /agents/runtimes/codex/sign-in", w.auth(w.codexSignInStatus))
 	mux.HandleFunc("GET /agents/new", w.auth(w.newAgentPage))
 	mux.HandleFunc("POST /agents/new", w.auth(w.saveAgent))
-	mux.HandleFunc("GET /agents/{id}", w.auth(w.agentPage))
+	mux.HandleFunc("GET /agents/{id}", w.auth(w.agentDetail))
+	mux.HandleFunc("GET /agents/edit/{id}", w.auth(w.agentPage))
 	mux.HandleFunc("POST /agents/{id}", w.auth(w.saveAgent))
 	mux.HandleFunc("POST /agents/archive/{id}", w.auth(w.archiveAgent))
 	mux.HandleFunc("POST /projects/{id}/agent-env", w.auth(w.saveProjectEnv))
@@ -293,6 +293,18 @@ func (w *Web) newAgentPage(rw http.ResponseWriter, r *http.Request, csrf string)
 	w.render(rw, http.StatusOK, d)
 }
 
+func (w *Web) agentDetail(rw http.ResponseWriter, r *http.Request, csrf string) {
+	d, err := w.page("agent-detail", csrf)
+	if err == nil {
+		d.AgentEdit, err = w.s.profile(idValue(r.PathValue("id")))
+	}
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	w.render(rw, 200, d)
+}
+
 func (w *Web) agentPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 	d, err := w.agentForm(r, csrf)
 	if err != nil {
@@ -395,7 +407,7 @@ func (w *Web) saveProjectEnv(rw http.ResponseWriter, r *http.Request, _ string) 
 
 func agentFormURL(p agentProfile) string {
 	if p.ID != 0 {
-		return fmt.Sprintf("/agents/%d", p.ID)
+		return agentURL(p.ID)
 	}
 	return "/agents/new?runtime=" + p.Runtime
 }

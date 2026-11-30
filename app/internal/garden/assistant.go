@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +22,11 @@ type assistantOption struct {
 }
 
 func (w *Web) registerAssistant(m *http.ServeMux) {
+	for _, route := range []string{"GET /settings/assistant", "POST /settings/assistant"} {
+		m.HandleFunc(route, w.auth(w.assistantSettings))
+	}
 	m.HandleFunc("GET /assistant", w.auth(w.assistantSettings))
-	for _, route := range []string{"provider", "agent", "assign"} {
+	for _, route := range []string{"provider", "agent", "assign", "disable"} {
 		m.HandleFunc("POST /assistant/"+route, w.auth(w.assistantSettings))
 	}
 	m.HandleFunc("POST /assistant/chat", w.auth(w.assistantChat))
@@ -52,51 +53,77 @@ func (w *Web) assistantSettings(rw http.ResponseWriter, r *http.Request, csrf st
 	var err error
 	switch r.URL.Path {
 	case "/assistant/provider":
-		u, e := url.Parse(strings.TrimSpace(f.Get("endpoint")))
-		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) || name == "" {
-			http.Error(rw, "Enter a name and HTTPS or loopback API base URL.", 400)
-			return
-		}
-		keyFile := ""
-		if key := f.Get("key"); key != "" {
-			file, e := os.CreateTemp(w.s.dir, "provider-key-")
-			if e != nil {
-				w.fail(rw, e)
-				return
-			}
-			keyFile = file.Name()
-			_, e = file.WriteString(key)
-			err = errors.Join(e, file.Close())
-		}
-		if err == nil {
-			_, err = w.s.db.Exec("INSERT INTO ai_providers(name,endpoint,key_file) VALUES(?,?,?)", name, strings.TrimRight(u.String(), "/"), keyFile)
-		}
-		if err != nil && keyFile != "" {
-			os.Remove(keyFile)
-		}
+		w.saveProvider(rw, r, csrf)
+		return
 	case "/assistant/agent":
 		model := strings.TrimSpace(f.Get("model"))
-		if name == "" || model == "" {
-			http.Error(rw, "Enter a name and model.", 400)
-			return
+		providerID := idValue(f.Get("provider"))
+		if name != "" && model != "" && providerID != 0 {
+			_, err = w.s.db.Exec("INSERT INTO provider_agents(name,model,instructions,ai_provider_id) VALUES(?,?,?,?)", name, model, f.Get("instructions"), providerID)
+			if err == nil {
+				http.Redirect(rw, r, providerURL(providerID), http.StatusSeeOther)
+				return
+			}
 		}
-		_, err = w.s.db.Exec("INSERT INTO provider_agents(name,model,instructions,ai_provider_id) VALUES(?,?,?,?)", name, model, f.Get("instructions"), idValue(f.Get("provider")))
-	case "/assistant/assign":
-		_, err = w.s.db.Exec("INSERT INTO assistant_settings(id,provider_agent_id) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET provider_agent_id=excluded.provider_agent_id", idValue(f.Get("agent")))
+		w.providerAgentPage(rw, r, csrf)
+		return
+	case "/settings/assistant", "/assistant/assign":
+		if r.Method == "POST" {
+			provider := idValue(f.Get("provider"))
+			model := strings.TrimSpace(f.Get("model"))
+			prompt := f.Get("prompt")
+			enabled := f.Get("enabled") == "on"
+			if r.URL.Path == "/assistant/assign" {
+				enabled = true
+				err = w.s.db.QueryRow("SELECT ai_provider_id,model,instructions FROM provider_agents WHERE id=?", idValue(f.Get("agent"))).Scan(&provider, &model, &prompt)
+				if err != nil {
+					http.Error(rw, "Unknown agent.", 400)
+					return
+				}
+				prompt = strings.TrimSpace(assistantInstructions + "\n" + prompt)
+			}
+			if enabled && (provider == 0 || model == "") {
+				http.Error(rw, "Select a provider and enter a model to enable the assistant.", 400)
+				return
+			}
+			var tx *sql.Tx
+			tx, err = w.s.db.Begin()
+			if err == nil {
+				defer tx.Rollback()
+				if enabled {
+					_, err = tx.Exec("UPDATE mcp_resources SET enabled=1 WHERE name='internal'")
+				}
+				if err == nil {
+					_, err = tx.Exec(`INSERT INTO assistant_settings(id,enabled,ai_provider_id,model,system_prompt) VALUES(1,?,NULLIF(?,0),?,?) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,ai_provider_id=excluded.ai_provider_id,model=excluded.model,system_prompt=excluded.system_prompt,provider_agent_id=NULL`, enabled, provider, model, prompt)
+				}
+				if err == nil {
+					err = tx.Commit()
+				}
+			}
+		}
+	case "/assistant/disable":
+		_, err = w.s.db.Exec("UPDATE assistant_settings SET enabled=0 WHERE id=1")
+	}
+	page, dest := "assistant-settings", "/settings/assistant"
+	switch r.URL.Path {
+	case "/assistant":
+		page = "assistant"
 	}
 	if r.Method == "POST" && err == nil {
-		http.Redirect(rw, r, "/assistant", 303)
+		http.Redirect(rw, r, dest, 303)
 		return
 	}
-	d, e := w.page("assistant", csrf)
+	d, e := w.page(page, csrf)
 	if e == nil {
 		d.Providers, e = w.s.assistantOptions("SELECT id,name FROM ai_providers ORDER BY name")
 	}
+	d.AssistantPrompt = assistantInstructions
 	if e == nil {
-		d.ProviderAgents, e = w.s.assistantOptions("SELECT id,name FROM provider_agents ORDER BY name")
-	}
-	if e == nil {
-		e = w.s.db.QueryRow("SELECT provider_agent_id FROM assistant_settings WHERE id=1").Scan(&d.SelectedAgent)
+		var legacy bool
+		e = w.s.db.QueryRow("SELECT enabled,COALESCE(ai_provider_id,0),model,system_prompt,provider_agent_id IS NOT NULL FROM assistant_settings WHERE id=1").Scan(&d.AssistantEnabled, &d.ProviderID, &d.AssistantModel, &d.AssistantPrompt, &legacy)
+		if legacy {
+			d.AssistantPrompt = strings.TrimSpace(assistantInstructions + "\n" + d.AssistantPrompt)
+		}
 	}
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		w.fail(rw, e)
@@ -235,10 +262,17 @@ func streamTurn(ctx context.Context, endpoint, key string, payload object, emit 
 	return call, "", errors.New("Provider stream ended before completion")
 }
 func (w *Web) assistantChat(rw http.ResponseWriter, r *http.Request, _ string) {
-	var endpoint, file, model, instructions string
-	err := w.s.db.QueryRow("SELECT p.endpoint,p.key_file,a.model,a.instructions FROM assistant_settings s JOIN provider_agents a ON a.id=s.provider_agent_id JOIN ai_providers p ON p.id=a.ai_provider_id WHERE s.id=1").Scan(&endpoint, &file, &model, &instructions)
+	tx, err := w.s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		http.Error(rw, "Assign an assistant agent first.", 400)
+		w.fail(rw, err)
+		return
+	}
+	defer tx.Rollback()
+
+	var endpoint, file, model, instructions string
+	err = tx.QueryRow("SELECT p.endpoint,p.key_file,s.model,CASE WHEN s.provider_agent_id IS NULL THEN s.system_prompt ELSE ? || char(10) || s.system_prompt END FROM assistant_settings s JOIN ai_providers p ON p.id=s.ai_provider_id WHERE s.id=1 AND s.enabled=1", assistantInstructions).Scan(&endpoint, &file, &model, &instructions)
+	if err != nil {
+		http.Error(rw, "Enable the assistant in Settings first.", 400)
 		return
 	}
 	message := strings.TrimSpace(r.PostForm.Get("message"))
@@ -254,7 +288,11 @@ func (w *Web) assistantChat(rw http.ResponseWriter, r *http.Request, _ string) {
 			return
 		}
 	}
-	messages := []object{{"role": "system", "content": assistantInstructions + "\n" + instructions}}
+	if err = tx.Commit(); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	messages := []object{{"role": "system", "content": instructions}}
 	var history []struct{ Role, Content string }
 	raw := r.PostForm.Get("history")
 	if len(raw) > 64000 || (raw != "" && json.Unmarshal([]byte(raw), &history) != nil) {

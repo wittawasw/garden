@@ -106,6 +106,13 @@ esac
 	}
 	manifest := "---\nname: check-project\ndescription: Check project settings\n---\nUse pinned instructions.\n"
 	request("POST", "/skills", url.Values{"name": {"check-project"}, "action": {"save"}, "manifest": {manifest}, "required": {"PROJECT_MODEL"}}, 303)
+	for _, path := range []string{"/skills", "/skills/check-project", "/skills/library/new", "/skills/check-project/edit"} {
+		html := request("GET", path, nil, 200)
+		wantEditor := path == "/skills/library/new" || strings.HasSuffix(path, "/edit")
+		if strings.Contains(html, `name="manifest"`) != wantEditor {
+			t.Fatalf("unexpected skill editor on %s", path)
+		}
+	}
 	if html := request("GET", "/skills/check-project", nil, 200); !strings.Contains(html, "Use pinned instructions.") {
 		t.Fatal("skill editor did not display manifest")
 	}
@@ -122,6 +129,12 @@ esac
 	request("POST", "/agents/new?runtime=opencode", p, 400)
 	p.Set("model", "provider/first")
 	request("POST", "/agents/new?runtime=opencode", p, 303)
+	if html := request("GET", "/agents/1", nil, 200); !strings.Contains(html, `data-resource-view="details"`) || !strings.Contains(html, `href="/agents/edit/1">Edit</a>`) {
+		t.Fatal("agent details did not link to the edit form")
+	}
+	if html := request("GET", "/agents/edit/1", nil, 200); !strings.Contains(html, `data-resource-view="edit"`) || !strings.Contains(html, `value="Reviewer"`) {
+		t.Fatal("agent edit did not load the saved agent")
+	}
 	request("POST", "/intents", url.Values{
 		"project": {fmt.Sprint(projectID)}, "agent": {"1"}, "title": {"Review a fixture"},
 		"goal": {"Review it"}, "check": {`test -z "${PROJECT_MODEL-}" && test -z "${OPENCODE_CONFIG_CONTENT-}"`}, "budget": {"3"},

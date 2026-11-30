@@ -22,7 +22,7 @@ Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on lo
 
 ## Set up AI agents
 
-1. Open **AI Agents**, select **Go to Runtimes**, and register each CLI once. For Codex, choose **Sign in with ChatGPT** and complete the browser flow. Use a device code when the browser cannot reach the Codex callback.
+1. Open **Menu → Settings → Runtimes → New Runtime** and choose the CLI you want to set up. For Codex, choose **Sign in with ChatGPT** and complete the browser flow. Use a device code when the browser cannot reach the Codex callback.
 2. For OpenCode, paste the shared `opencode.json` in its runtime settings. Garden stores inline credentials in owner-only files and shows references in the editor. Existing OpenCode environment and file references are preserved. You can also use the separate credential form for providers that expose a `/models` endpoint.
 3. Create a named agent under the runtime, pick a model, enter its prompt, and select its Garden skills. Other installed skills can be referenced by name. Create multiple agents to reuse the same runtime with different settings.
 4. Open **Skills** to create a SKILL.md or import a skill from an absolute local folder, including its scripts, references, assets, and agent metadata. List any required project variable names. Queuing an intent pins each selected revision for every retry. **Expose to local Codex** adds a user-level link that follows future edits. Archiving removes the link and keeps queued revisions available.
@@ -45,8 +45,10 @@ Run `make test` for the local suite.
 
 ## Garden Assistant
 
-Open **Garden Assistant** and expand **Assistant settings**. Add an OpenAI-compatible provider using its API base URL (including the version path, usually /v1) and optional API key. HTTPS and loopback HTTP are supported. The endpoint must support streaming Chat Completions and function calls. Create a named agent with that provider, model ID, and instructions, then assign it to the assistant.
+Open **Settings → Assistant**. Use **Manage providers** to add an OpenAI-compatible API base URL and optional API key. Select the provider, enter its model ID, and edit the system prompt. Check **Enable assistant**, save, and select **Open assistant**. The endpoint must support streaming Chat Completions and function calls.
 
 Ask “Draft an intent to add an undo button after deleting a note in Project A.” The assistant can list registered project names and IDs and create a draft. Follow the returned link to choose an execution agent, enter an acceptance command, and queue it. Conversation context lasts until the page is reloaded.
+
+Settings → MCP lists Internal MCP and its tools. Enabling the assistant enables Internal MCP. Disable the assistant before disabling Internal MCP.
 
 The same tools and instructions are available to local MCP clients. Set GARDEN_MCP_TOKEN to a private random token before starting Garden to enable POST /mcp on its loopback port. Configure a Streamable HTTP client with that endpoint and an Authorization bearer token. The token grants project discovery and draft creation across the workspace.

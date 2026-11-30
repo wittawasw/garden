@@ -100,10 +100,6 @@ if (output) {
   window.setTimeout(follow, 500);
 }
 
-if (location.hash === "#assistant-settings") {
-  document.querySelector("#assistant-settings")?.setAttribute("open", "");
-}
-
 const assistantChat = document.querySelector('#assistant-chat');
 if (assistantChat) {
   const history = [];

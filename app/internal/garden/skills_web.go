@@ -18,7 +18,21 @@ func (w *Web) skillsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 			name = strings.TrimSpace(f.Get("name"))
 		}
 		if f.Get("action") == "save" {
-			err = w.s.saveSkill(name, f.Get("revision"), f.Get("manifest"), strings.TrimSpace(f.Get("source")), f.Get("required"))
+			d.Skill = librarySkill{
+				skillRevision: skillRevision{Name: name, Revision: f.Get("revision"), Required: f.Get("required")},
+				Manifest:      f.Get("manifest"),
+			}
+			d.SkillSource = strings.TrimSpace(f.Get("source"))
+			err = w.s.saveSkill(name, d.Skill.Revision, d.Skill.Manifest, d.SkillSource, d.Skill.Required)
+			if err != nil {
+				d.SkillView = "edit"
+				if r.PathValue("name") == "" {
+					d.SkillView = "new"
+				}
+				d.Error = err.Error()
+				w.render(rw, http.StatusBadRequest, d)
+				return
+			}
 		} else {
 			err = w.s.skillAction(name, f.Get("action"))
 		}
@@ -26,15 +40,25 @@ func (w *Web) skillsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 			http.Error(rw, err.Error(), 400)
 			return
 		}
-		http.Redirect(rw, r, "/skills", 303)
+		http.Redirect(rw, r, "/skills/"+name, 303)
 		return
 	}
+	if r.URL.Path == "/skills/library/new" {
+		d.SkillView = "new"
+		w.render(rw, 200, d)
+		return
+	}
+	d.SkillView = "list"
 	d.Library, err = w.s.library()
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
 	if name != "" {
+		d.SkillView = "details"
+		if r.URL.Path == "/skills/"+name+"/edit" {
+			d.SkillView = "edit"
+		}
 		for _, v := range d.Library {
 			if v.Name == name {
 				d.Skill = v

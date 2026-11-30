@@ -18,8 +18,8 @@ var managedName = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 type skillRevision struct{ Name, Revision, Required string }
 type librarySkill struct {
 	skillRevision
-	Archived, Exposed bool
-	Manifest          string
+	Archived, Exposed     bool
+	Manifest, Description string
 }
 
 func (s *Store) skillDir(name string) string { return filepath.Join(s.dir, "skills", name) }
@@ -50,6 +50,9 @@ func (s *Store) skill(name string) (librarySkill, error) {
 		return v, err
 	}
 	v.Manifest = string(manifest)
+	if meta, ok := readSkillMetadata(v.Manifest); ok {
+		v.Description = meta.Description
+	}
 	req, err := os.ReadFile(filepath.Join(root, v.Revision, "required"))
 	if err != nil {
 		return v, err
@@ -143,12 +146,21 @@ func copySkill(src, dst string) error {
 		return errors.Join(err, target.Close())
 	})
 }
-func validateManifest(name, manifest string) error {
+
+type skillMetadata struct{ Name, Description string }
+
+func readSkillMetadata(manifest string) (skillMetadata, bool) {
 	content := strings.ReplaceAll(manifest, "\r\n", "\n")
 	header, ok := strings.CutPrefix(content, "---\n")
 	header, _, closed := strings.Cut(header, "\n---\n")
-	var meta struct{ Name, Description string }
-	if !ok || !closed || yaml.Unmarshal([]byte(header), &meta) != nil || meta.Name != name || strings.TrimSpace(meta.Description) == "" || len(manifest) > 256<<10 {
+	var meta skillMetadata
+	valid := ok && closed && yaml.Unmarshal([]byte(header), &meta) == nil
+	return meta, valid
+}
+
+func validateManifest(name, manifest string) error {
+	meta, valid := readSkillMetadata(manifest)
+	if !valid || meta.Name != name || strings.TrimSpace(meta.Description) == "" || len(manifest) > 256<<10 {
 		return errors.New("SKILL.md needs matching name and description in YAML frontmatter and must fit within 256 KB.")
 	}
 	return nil

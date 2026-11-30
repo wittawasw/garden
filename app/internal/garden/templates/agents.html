@@ -1,35 +1,4 @@
-{{define "agents"}}
-<header class="page-header">
- <h1>AI Agents</h1>
- <div class="actions">
-  <a class="button" href="/assistant#assistant-settings">AI Providers</a>
-  <a class="button" href="/runtimes">Go to Runtimes</a>
-  <a class="button primary" href="/agents/new">New Agent</a>
- </div>
-</header>
-<section class="panel attempt-panel">
- <header class="panel-header"><h2>Agents</h2></header>
- {{if .Agents}}
- <ul class="intent-list">
-  {{range .Agents}}
-  <li>
-   <div class="intent-name"><a href="/agents/{{.ID}}">{{.Name}}</a><p>{{runtimeLabel .Runtime}} · {{.Model}}{{if .Archived}} · Archived{{end}}</p></div>
-   <form method="post" action="/agents/archive/{{.ID}}">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    {{if .Archived}}<button class="button" name="action" value="restore">Restore</button>{{else}}<button class="button" name="action" value="archive">Archive</button>{{end}}
-   </form>
-  </li>
-  {{end}}
- </ul>
- {{else}}<div class="empty"><p>No agents yet.</p></div>{{end}}
-</section>
-{{end}}
-
-{{define "agent-runtime"}}
-<a class="button" href="/assistant#assistant-settings">Add provider-backed agent</a>
-<a class="back" href="/agents">AI Agents</a>
-<header class="page-header"><h1>New Agent</h1></header>
-<section class="panel form-panel">
+{{define "agent-runtime-options"}}
  {{if .Runtimes}}
  <h2>Choose a runtime</h2>
  <div class="actions settings-form">
@@ -39,18 +8,28 @@
  <p>Register a runtime to create an agent.</p>
  <a class="button primary settings-form" href="/runtimes">Go to Runtimes</a>
  {{end}}
-</section>
+ <p class="settings-form"><a class="small-link" href="/agents/new/provider">Add provider-backed agent</a></p>
 {{end}}
 
-{{define "runtime"}}
+{{define "agent-detail-actions"}}
+<form class="actions settings-form" method="post" action="/agents/archive/{{.AgentEdit.ID}}">
+ <input type="hidden" name="csrf" value="{{.CSRF}}">
+ {{if .AgentEdit.Archived}}<button class="button" name="action" value="restore">Restore</button>{{else}}<button class="button" name="action" value="archive">Archive</button>{{end}}
+</form>
+{{end}}
+
+{{define "agent-fields"}}
+{{$agent := .AgentEdit}}
+  <label>Name<input name="name" value="{{$agent.Name}}" maxlength="120" required></label>
+  <label>Model<select name="model" required><option value="">Select a model</option>{{range .Models}}<option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>Custom prompt<textarea name="prompt" rows="6" maxlength="16000">{{$agent.Prompt}}</textarea></label>
+  {{if .Library}}<fieldset><legend>Garden skills</legend>{{range .Library}}{{if not .Archived}}<label class="checkbox"><input type="checkbox" name="managed" value="{{.Name}}" {{if selectedSkill $agent.Managed .Name}}checked{{end}}> {{.Name}}</label>{{end}}{{end}}</fieldset>{{end}}
+  {{if not $agent.ID}}<a class="small-link" href="/agents/new/provider">Add provider-backed agent</a>{{end}}
+  <label>Other installed skills<textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea><span class="help">Enter the names of installed skills, one per line.</span></label>
+{{end}}
+
+{{define "runtime-fields"}}
 {{$runtime := .Runtime}}
-<a class="back" href="/runtimes">Runtimes</a>
-<header class="page-header"><div><h1>{{if not $runtime.Registered}}Add {{end}}{{$runtime.Label}}</h1></div></header>
-{{template "error" .Error}}
-{{if .Notice}}<p class="callout" role="status">{{.Notice}}</p>{{end}}
-<section class="panel form-panel">
- <form class="form" method="post" action="/agents/runtimes/{{$runtime.Kind}}">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>CLI executable<input class="mono" name="binary" value="{{$runtime.Binary}}" required><span class="help">Use a command on PATH or an absolute executable path.</span></label>
   {{if eq $runtime.Kind "codex"}}
   <label>Authentication<select name="auth_mode">
@@ -60,9 +39,10 @@
   {{else}}
   <label>Shared opencode.json<textarea class="mono" name="config" rows="12" maxlength="131072" spellcheck="false" required>{{$runtime.Config}}</textarea><span class="help">Applies to all OpenCode agents. Garden replaces inline keys and tokens with private references when you save.</span></label>
   {{end}}
-  <button class="button primary" type="submit">{{if $runtime.Registered}}Save runtime{{else}}Add runtime{{end}}</button>
- </form>
-</section>
+{{end}}
+
+{{define "runtime-credentials"}}
+{{$runtime := .Runtime}}
 {{if $runtime.Registered}}
  {{if and (eq $runtime.Kind "codex") (eq $runtime.AuthMode "chatgpt")}}
  <section class="panel form-panel attempt-panel">
@@ -102,23 +82,4 @@
   </form>
  </section>
 {{end}}
-{{end}}
-
-{{define "agent"}}
-{{$agent := .AgentEdit}}
-<a class="back" href="/agents">AI Agents</a>
-<header class="page-header"><div><h1>{{if $agent.ID}}Edit agent{{else}}Create agent{{end}}</h1><p>{{.Runtime.Label}}</p></div></header>
-<section class="panel form-panel">
- {{template "error" .Error}}
- {{if .Notice}}<p class="callout" role="status">{{.Notice}} <a href="/agents/runtimes/{{.Runtime.Kind}}">Configure runtime</a></p>{{end}}
- <form class="form" method="post" action="{{agentFormURL $agent}}">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Name<input name="name" value="{{$agent.Name}}" maxlength="120" required></label>
-  <label>Model<select name="model" required><option value="">Select a model</option>{{range .Models}}<option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>{{end}}</select></label>
-  <label>Custom prompt<textarea name="prompt" rows="6" maxlength="16000">{{$agent.Prompt}}</textarea></label>
-  {{if .Library}}<fieldset><legend>Garden skills</legend>{{range .Library}}{{if not .Archived}}<label><input type="checkbox" name="managed" value="{{.Name}}" {{if selectedSkill $agent.Managed .Name}}checked{{end}}> {{.Name}}</label>{{end}}{{end}}</fieldset>{{end}}
-  <label>Other installed skills<textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea><span class="help">Enter the names of installed skills, one per line.</span></label>
-  <button class="button primary" type="submit" {{if not .Models}}disabled{{end}}>{{if $agent.ID}}Save agent{{else}}Create agent{{end}}</button>
- </form>
-</section>
 {{end}}

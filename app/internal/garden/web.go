@@ -61,7 +61,6 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 	},
 	"active":       func(status string) bool { return status == "running" || status == "pausing" || status == "cancelling" },
 	"runtimeLabel": runtimeLabel,
-	"agentFormURL": agentFormURL,
 	"selectedSkill": func(names, name string) bool {
 		for _, n := range strings.Fields(names) {
 			if n == name {
@@ -93,8 +92,15 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
-	Providers, ProviderAgents                 []assistantOption
-	SelectedAgent                             int64
+	Resource                                  resourcePage
+	Provider                                  providerResource
+	ProviderResources                         []providerResource
+	ProviderID                                int64
+	AssistantPrompt, AssistantModel           string
+	MCPEnabled, AssistantEnabled              bool
+	MCPTools                                  []gardenTool
+	SkillView, SkillSource                    string
+	Providers                                 []assistantOption
 	Library                                   []librarySkill
 	Skill                                     librarySkill
 	Variables                                 []projectVariable
@@ -118,6 +124,27 @@ type viewData struct {
 	RegisteredRuntimes                        []Runtime
 	CustomRuntime                             Runtime
 	CodexAttempts, CodexIntents               int
+	ShowCodexUsage                            bool
+}
+
+func (d viewData) SettingsSection() string {
+	switch d.Page {
+	case "settings":
+		return "General"
+	case "assistant-settings":
+		return "Assistant"
+	case "agents", "agent", "agent-runtime", "agent-detail", "provider-agent":
+		return "Agents"
+	case "runtime", "runtimes", "new-runtime", "new-custom-runtime", "runtime-detail", "custom-runtime", "edit-runtime", "codex-usage":
+		return "Runtimes"
+	case "providers", "provider-detail", "new-provider", "edit-provider":
+		return "Providers"
+	case "skills":
+		return "Skills"
+	case "mcp-list", "mcp-detail", "mcp-edit":
+		return "MCP"
+	}
+	return ""
 }
 
 func (w *Web) Register(mux *http.ServeMux) {
@@ -139,8 +166,14 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /intents/{id}/live", w.auth(w.live))
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
+	for _, route := range []string{"GET /settings", "GET /settings/mcp", "GET /settings/mcp/internal", "GET /settings/mcp/internal/edit", "POST /settings/mcp/internal"} {
+		mux.HandleFunc(route, w.auth(w.settingsPage))
+	}
 	w.registerAssistant(mux)
+	w.registerProviders(mux)
 	w.registerAgents(mux)
+	mux.HandleFunc("GET /skills/library/new", w.auth(w.skillsPage))
+	mux.HandleFunc("GET /skills/{name}/edit", w.auth(w.skillsPage))
 	for _, method := range []string{"GET", "POST"} {
 		for _, route := range []string{"/skills", "/skills/{name}"} {
 			mux.HandleFunc(method+" "+route, w.auth(w.skillsPage))
@@ -151,12 +184,17 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /agents/runtime", w.auth(w.runtimes))
 	mux.HandleFunc("GET /runtimes", w.auth(w.runtimes))
 	mux.HandleFunc("GET /runtimes/new", w.auth(w.newRuntime))
+	mux.HandleFunc("GET /runtimes/{kind}", w.auth(w.runtimeDetail))
+	mux.HandleFunc("GET /runtimes/custom/{id}", w.auth(w.customRuntimePage))
+	mux.HandleFunc("GET /runtimes/custom/{id}/edit", w.auth(w.customRuntimePage))
+	mux.HandleFunc("POST /runtimes/custom/{id}", w.auth(w.createRuntime))
 	mux.HandleFunc("POST /runtimes", w.auth(w.createRuntime))
 	mux.HandleFunc("GET /agents/codex/usage", w.auth(w.codexUsagePage))
 	mux.HandleFunc("POST /agents/codex/usage/release", w.auth(w.releaseCodexQuota))
 }
 
 func (w *Web) render(rw http.ResponseWriter, status int, data viewData) {
+	data.Resource = data.resourcePage()
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 	rw.Header().Set("Cache-Control", "no-store")
 	rw.Header().Set("X-Content-Type-Options", "nosniff")

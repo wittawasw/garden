@@ -300,8 +300,14 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		t.Fatal(err)
 	}
 	mux, cookie, csrf := loginTest(t, web)
+	providerForm := url.Values{"csrf": {csrf}, "name": {"Local Provider"}, "endpoint": {"https://provider.example/v1"}, "key": {"test-provider-secret"}}.Encode()
+	providerEdit := url.Values{"csrf": {csrf}, "name": {"Renamed Provider"}, "endpoint": {"https://provider.example/v2"}}.Encode()
+	skillForm := url.Values{"csrf": {csrf}, "action": {"save"}, "name": {"example"}, "manifest": {"---\nname: example\ndescription: Example skill.\n---\nExample."}}.Encode()
 	runtimeForm := url.Values{
 		"csrf": {csrf}, "name": {"Team Runtime"}, "executable": {"/tools/team-runtime"},
+	}.Encode()
+	codexForm := url.Values{
+		"csrf": {csrf}, "binary": {fakeCLI(t, "exit 0")}, "auth_mode": {"api"},
 	}.Encode()
 	for _, test := range []struct {
 		method, path, body string
@@ -311,17 +317,47 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	}{
 		{"GET", "/", "", false, 303, "/login"},
 		{"GET", "/", "", true, 200, "Tracked intent"},
-		{"GET", "/agents", "", true, 200, "Go to Runtimes"},
+		{"GET", "/settings", "", true, 200, `aria-label="Settings"`},
+		{"GET", "/settings/assistant", "", true, 200, `name="prompt"`},
+		{"GET", "/settings/providers", "", true, 200, "New Provider"},
+		{"GET", "/settings/providers/new", "", true, 200, "OpenAI-compatible base URL"},
+		{"POST", "/assistant/provider", providerForm, true, 303, "/settings/providers/1"},
+		{"GET", "/settings/providers/1", "", true, 200, "API key saved"},
+		{"GET", "/settings/providers/1/edit", "", true, 200, "Leave blank to keep the saved API key."},
+		{"POST", "/settings/providers/1", providerEdit, true, 303, "/settings/providers/1"},
+		{"GET", "/settings/providers/1", "", true, 200, "Renamed Provider"},
+		{"GET", "/settings/providers", "", true, 200, "https://provider.example/v2"},
+		{"GET", "/settings/mcp", "", true, 200, "Internal MCP"},
+		{"GET", "/settings/mcp/internal", "", true, 200, "list_projects"},
+		{"GET", "/settings/mcp/internal/edit", "", true, 200, `name="action"`},
+		{"GET", "/skills", "", true, 200, "No skills yet."},
+		{"GET", "/skills/library/new", "", true, 200, `<title>New Skill · Garden</title>`},
+		{"POST", "/skills", skillForm, true, 303, "/skills/example"},
+		{"GET", "/skills/example", "", true, 200, "SKILL.md"},
+		{"GET", "/skills/example/edit", "", true, 200, `name="manifest"`},
+		{"GET", "/agents", "", true, 200, `id="resource-title">Agents</h1>`},
 		{"GET", "/ai-agents", "", true, 200, `href="/agents/new">New Agent</a>`},
 		{"GET", "/agents/new", "", false, 303, "/login"},
 		{"GET", "/agents/new", "", true, 200, "Register a runtime to create an agent."},
 		{"GET", "/agents/runtime", "", false, 303, "/login"},
-		{"GET", "/agents/runtime", "", true, 200, "<h2>Codex Usage</h2>"},
-		{"GET", "/runtimes", "", true, 200, "Codex CLI"},
-		{"GET", "/runtimes/new", "", true, 200, "Add Runtime"},
+		{"GET", "/agents/runtime", "", true, 200, "No runtimes yet."},
+		{"GET", "/runtimes", "", true, 200, "No runtimes yet."},
+		{"GET", "/runtimes/new", "", true, 200, `<select name="kind" required>`},
+		{"GET", "/runtimes/new?kind=codex", "", true, 303, "/agents/runtimes/codex"},
+		{"GET", "/runtimes/new?kind=opencode", "", true, 303, "/agents/runtimes/opencode"},
+		{"GET", "/runtimes/new?kind=unknown", "", true, 400, "Choose a runtime type."},
+		{"GET", "/runtimes/codex", "", true, 200, "Setup needed"},
+		{"GET", "/agents/runtimes/codex", "", true, 200, `name="binary"`},
 		{"POST", "/runtimes", "", true, 403, "Invalid form token"},
 		{"POST", "/runtimes", runtimeForm, true, 303, "/runtimes"},
 		{"GET", "/runtimes", "", true, 200, "Team Runtime"},
+		{"GET", "/runtimes/custom/1", "", true, 200, "/tools/team-runtime"},
+		{"GET", "/runtimes/custom/1/edit", "", true, 200, "Edit Runtime"},
+		{"POST", "/runtimes/custom/1", runtimeForm, true, 303, "/runtimes/custom/1"},
+		{"POST", "/agents/runtimes/codex", codexForm, true, 303, "/agents/runtimes/codex?saved=runtime"},
+		{"GET", "/runtimes", "", true, 200, "Codex CLI"},
+		{"GET", "/runtimes/new", "", true, 200, `<option value="opencode">OpenCode CLI</option>`},
+		{"GET", "/runtimes/new?kind=codex", "", true, 303, "/runtimes/codex"},
 		{"GET", "/projects/new", "", true, 200, "Choose folder"},
 		{"POST", "/projects/choose-directory", "", false, 303, "/login"},
 		{"POST", "/projects/choose-directory", "", true, 403, "Invalid form token"},
@@ -339,6 +375,61 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		content := result.Body.String()
 		if test.code == http.StatusSeeOther {
 			content = result.Header().Get("Location")
+		}
+		if test.path == "/settings" && (strings.Contains(content, `aria-label="Projects"`) || !strings.Contains(content, "<h1>General</h1>")) {
+			t.Fatal("incorrect General settings layout")
+		}
+		if test.path == "/runtimes" && test.contains == "No runtimes yet." &&
+			(strings.Contains(content, "Codex CLI") || strings.Contains(content, "OpenCode CLI") || strings.Contains(content, "Codex Usage")) {
+			t.Fatal("the empty runtimes page advertised an unconfigured runtime")
+		}
+		if test.path == "/runtimes" && test.contains == "Codex CLI" &&
+			(strings.Contains(content, "OpenCode CLI") || !strings.Contains(content, "Codex Usage")) {
+			t.Fatal("the runtimes page should show Codex and its usage after setup")
+		}
+		if test.path == "/runtimes/new" {
+			hasCodex := strings.Contains(content, `<option value="codex">Codex CLI</option>`)
+			if hasCodex != (test.contains == `<select name="kind" required>`) ||
+				!strings.Contains(content, `<option value="opencode">OpenCode CLI</option>`) {
+				t.Fatal("the New Runtime dropdown should contain the unconfigured runtime types")
+			}
+		}
+		if test.method == "GET" && test.signedIn {
+			var activeResource string
+			switch test.path {
+			case "/settings/providers", "/settings/providers/new", "/settings/providers/1", "/settings/providers/1/edit":
+				activeResource = "/settings/providers"
+			case "/settings/mcp", "/settings/mcp/internal", "/settings/mcp/internal/edit":
+				activeResource = "/settings/mcp"
+			case "/skills", "/skills/library/new", "/skills/example", "/skills/example/edit":
+				activeResource = "/skills"
+			case "/agents", "/ai-agents", "/agents/new":
+				activeResource = "/agents"
+			case "/runtimes", "/runtimes/new", "/agents/runtime", "/runtimes/codex", "/agents/runtimes/codex", "/runtimes/custom/1", "/runtimes/custom/1/edit":
+				activeResource = "/runtimes"
+			}
+			if activeResource != "" && !strings.Contains(content, `href="`+activeResource+`" class="nav-link selected" aria-current="page"`) {
+				t.Fatalf("wrong Resources menu selection on %s", test.path)
+			}
+		}
+		if test.method == "GET" && test.signedIn {
+			var view, markup string
+			switch test.path {
+			case "/agents", "/runtimes", "/settings/providers", "/skills", "/settings/mcp":
+				view, markup = "list", `<th scope="col">Name</th><th scope="col">Details</th><th scope="col">Status</th>`
+			case "/runtimes/codex", "/runtimes/custom/1", "/settings/providers/1", "/skills/example", "/settings/mcp/internal":
+				view, markup = "details", `<dl class="resource-facts">`
+			case "/runtimes/new", "/agents/runtimes/codex", "/settings/providers/new", "/skills/library/new":
+				view, markup = "new", `class="form resource-form"`
+			case "/runtimes/custom/1/edit", "/settings/providers/1/edit", "/skills/example/edit", "/settings/mcp/internal/edit":
+				view, markup = "edit", `class="form resource-form"`
+			}
+			if view != "" && (!strings.Contains(content, `data-resource-view="`+view+`"`) || !strings.Contains(content, markup)) {
+				t.Fatalf("wrong shared resource layout on %s", test.path)
+			}
+			if strings.Contains(content, "test-provider-secret") || strings.Contains(content, "provider-key-") {
+				t.Fatalf("provider key exposed on %s", test.path)
+			}
 		}
 		if strings.Contains(content, `href="/agents/codex/usage" class="nav-link`) ||
 			((test.path == "/agents" || test.path == "/ai-agents") && strings.Contains(content, "Codex CLI")) {

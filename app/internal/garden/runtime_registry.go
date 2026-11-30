@@ -6,11 +6,12 @@ import (
 )
 
 type Runtime struct {
+	ID               int64
 	Name, Executable string
 }
 
 func (s *Store) runtimes() ([]Runtime, error) {
-	rows, err := s.db.Query("SELECT name, executable FROM runtimes ORDER BY name, id")
+	rows, err := s.db.Query("SELECT id, name, executable FROM runtimes ORDER BY name, id")
 	if err != nil {
 		return nil, err
 	}
@@ -19,7 +20,7 @@ func (s *Store) runtimes() ([]Runtime, error) {
 	var runtimes []Runtime
 	for rows.Next() {
 		var runtime Runtime
-		if err := rows.Scan(&runtime.Name, &runtime.Executable); err != nil {
+		if err := rows.Scan(&runtime.ID, &runtime.Name, &runtime.Executable); err != nil {
 			return nil, err
 		}
 		runtimes = append(runtimes, runtime)
@@ -52,11 +53,75 @@ func (w *Web) runtimes(rw http.ResponseWriter, r *http.Request, csrf string) {
 		w.fail(rw, err)
 		return
 	}
+	data.ShowCodexUsage = data.CodexAttempts > 0 || data.CodexHold != nil
+	for _, runtime := range data.Runtimes {
+		if runtime.Kind == "codex" && runtime.Registered {
+			data.ShowCodexUsage = true
+		}
+	}
 	w.render(rw, http.StatusOK, data)
 }
 
-func (w *Web) newRuntime(rw http.ResponseWriter, _ *http.Request, csrf string) {
+func (w *Web) newRuntime(rw http.ResponseWriter, r *http.Request, csrf string) {
 	data, err := w.page("new-runtime", csrf)
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	runtimes, err := w.runtimeViews()
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	kind := r.URL.Query().Get("kind")
+	for _, runtime := range runtimes {
+		if runtime.Kind == kind {
+			destination := "/agents/runtimes/" + kind
+			if runtime.Registered {
+				destination = "/runtimes/" + kind
+			}
+			http.Redirect(rw, r, destination, http.StatusSeeOther)
+			return
+		}
+		if !runtime.Registered {
+			data.Runtimes = append(data.Runtimes, runtime)
+		}
+	}
+	status := http.StatusOK
+	if kind != "" {
+		data.Error = "Choose a runtime type."
+		status = http.StatusBadRequest
+	}
+	w.render(rw, status, data)
+}
+
+func (w *Web) runtimeDetail(rw http.ResponseWriter, r *http.Request, csrf string) {
+	data, err := w.page("runtime-detail", csrf)
+	if err == nil {
+		data.Runtime, err = w.runtimeView(r.PathValue("kind"))
+	}
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	w.render(rw, http.StatusOK, data)
+}
+
+func (w *Web) customRuntimeData(r *http.Request, page, csrf string) (viewData, error) {
+	data, err := w.page(page, csrf)
+	if err == nil && r.PathValue("id") != "" {
+		err = w.s.db.QueryRow("SELECT id, name, executable FROM runtimes WHERE id=?", idValue(r.PathValue("id"))).
+			Scan(&data.CustomRuntime.ID, &data.CustomRuntime.Name, &data.CustomRuntime.Executable)
+	}
+	return data, err
+}
+
+func (w *Web) customRuntimePage(rw http.ResponseWriter, r *http.Request, csrf string) {
+	page := "custom-runtime"
+	if strings.HasSuffix(r.URL.Path, "/edit") {
+		page = "edit-runtime"
+	}
+	data, err := w.customRuntimeData(r, page, csrf)
 	if err != nil {
 		w.fail(rw, err)
 		return
@@ -65,23 +130,33 @@ func (w *Web) newRuntime(rw http.ResponseWriter, _ *http.Request, csrf string) {
 }
 
 func (w *Web) createRuntime(rw http.ResponseWriter, r *http.Request, csrf string) {
-	data, err := w.page("new-runtime", csrf)
+	page := "new-custom-runtime"
+	if r.PathValue("id") != "" {
+		page = "edit-runtime"
+	}
+	data, err := w.customRuntimeData(r, page, csrf)
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
-	data.CustomRuntime = Runtime{
-		Name:       strings.TrimSpace(r.PostForm.Get("name")),
-		Executable: strings.TrimSpace(r.PostForm.Get("executable")),
-	}
-	if data.CustomRuntime.Name == "" || len(data.CustomRuntime.Name) > 120 || data.CustomRuntime.Executable == "" || strings.ContainsRune(data.CustomRuntime.Executable, 0) {
+	runtime := &data.CustomRuntime
+	runtime.Name = strings.TrimSpace(r.PostForm.Get("name"))
+	runtime.Executable = strings.TrimSpace(r.PostForm.Get("executable"))
+	if runtime.Name == "" || len(runtime.Name) > 120 || runtime.Executable == "" || strings.ContainsRune(runtime.Executable, 0) {
 		data.Error = "Enter a runtime name of up to 120 bytes and an executable."
 		w.render(rw, http.StatusBadRequest, data)
 		return
 	}
-	if _, err := w.s.db.Exec("INSERT INTO runtimes(name, executable) VALUES (?, ?)", data.CustomRuntime.Name, data.CustomRuntime.Executable); err != nil {
+	destination := "/runtimes"
+	if runtime.ID == 0 {
+		_, err = w.s.db.Exec("INSERT INTO runtimes(name, executable) VALUES (?, ?)", runtime.Name, runtime.Executable)
+	} else {
+		_, err = w.s.db.Exec("UPDATE runtimes SET name=?, executable=? WHERE id=?", runtime.Name, runtime.Executable, runtime.ID)
+		destination = customRuntimeURL(runtime.ID)
+	}
+	if err != nil {
 		w.fail(rw, err)
 		return
 	}
-	http.Redirect(rw, r, "/runtimes", http.StatusSeeOther)
+	http.Redirect(rw, r, destination, http.StatusSeeOther)
 }

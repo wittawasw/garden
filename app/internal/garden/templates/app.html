@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if eq .Page "assistant"}}Garden Assistant{{else if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if eq .Page "runtimes"}}Runtimes{{else if eq .Page "new-runtime"}}Add Runtime{{else if eq .Page "codex-usage"}}Codex Usage{{else if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime")}}AI Agents{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
+<title>{{template "page-title" .}} · Garden</title>
 <link rel="stylesheet" href="/garden-assets/garden.css">
 <script src="/garden-assets/garden.js" defer></script>
 </head>
@@ -27,11 +27,20 @@
 <div class="shell">
  <aside class="sidebar">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span> Garden</a>
+  {{if .SettingsSection}}
+  <nav class="settings-nav" aria-label="Settings"><div class="nav-heading">Settings</div>
+   <a href="/settings" class="nav-link{{if eq .SettingsSection "General"}} selected{{end}}" {{if eq .SettingsSection "General"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">⚙</span> General</a>
+   <a href="/settings/assistant" class="nav-link{{if eq .SettingsSection "Assistant"}} selected{{end}}" {{if eq .SettingsSection "Assistant"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">✧</span> Assistant</a>
+   <div class="nav-heading nav-group">Resources</div>
+   <a href="/agents" class="nav-link{{if eq .SettingsSection "Agents"}} selected{{end}}" {{if eq .SettingsSection "Agents"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">◇</span> Agents</a>
+   <a href="/runtimes" class="nav-link{{if eq .SettingsSection "Runtimes"}} selected{{end}}" {{if eq .SettingsSection "Runtimes"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">▣</span> Runtimes</a>
+   <a href="/settings/providers" class="nav-link{{if eq .SettingsSection "Providers"}} selected{{end}}" {{if eq .SettingsSection "Providers"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">○</span> Providers</a>
+   <a href="/skills" class="nav-link{{if eq .SettingsSection "Skills"}} selected{{end}}" {{if eq .SettingsSection "Skills"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">≡</span> Skills</a>
+   <a href="/settings/mcp" class="nav-link{{if eq .SettingsSection "MCP"}} selected{{end}}" {{if eq .SettingsSection "MCP"}}aria-current="page"{{end}}><span class="nav-icon" aria-hidden="true">⇄</span> MCP</a>
+  </nav>
+  {{else}}
   <nav aria-label="Workspace">
    <a href="/" class="nav-link{{if and (eq .Page "dashboard") (not .Project.ID)}} selected{{end}}" {{if and (eq .Page "dashboard") (not .Project.ID)}}aria-current="page"{{end}}><span aria-hidden="true" class="nav-icon">▦</span> Overview</a>
-   <a href="/agents" class="nav-link{{if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime") (eq .Page "runtimes") (eq .Page "new-runtime") (eq .Page "codex-usage")}} selected{{end}}"><span aria-hidden="true" class="nav-icon">◇</span> AI Agents</a>
-   <a href="/assistant" class="nav-link">Garden Assistant</a>
-   <a href="/skills" class="nav-link{{if eq .Page "skills"}} selected{{end}}">Skills</a>
   </nav>
   <nav class="projects" aria-label="Projects">
    <div class="nav-heading"><span>Projects</span><a class="icon-button" href="/projects/new" aria-label="Add project" title="Add project">+</a></div>
@@ -39,28 +48,26 @@
    <a href="/projects/{{.ID}}" class="nav-link{{if or (and (eq $.Page "dashboard") (eq $.Project.ID .ID)) (and (eq $.Page "intent") (eq $.Intent.ProjectID .ID))}} selected{{end}}" {{if and (eq $.Page "dashboard") (eq $.Project.ID .ID)}}aria-current="page"{{end}}><span class="folder-icon" aria-hidden="true"></span><span class="overflow">{{.Name}}</span></a>
    {{else}}<p class="nav-empty">No projects yet</p>{{end}}
   </nav>
-  <form method="post" action="/logout" class="signout">
+  {{end}}
+  <details class="signout footer-menu"><summary class="nav-link" aria-label="Account menu"><span class="nav-icon" aria-hidden="true">☰</span> Menu</summary>
+   <div class="footer-items"><a class="nav-link" href="/settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</a>
+   <form method="post" action="/logout">
    <input type="hidden" name="csrf" value="{{.CSRF}}">
    <button class="nav-link" type="submit"><span aria-hidden="true" class="nav-icon">↪</span> Sign out</button>
-  </form>
+  </form></div></details>
  </aside>
  <main class="workspace" id="main">
   <div class="content">
-   {{if .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
-   {{if and .CodexHold (ne .Page "codex-usage")}}<aside class="callout alert">Codex jobs are on hold. <a href="/agents/codex/usage">View quota status</a>.</aside>{{end}}
-   {{if eq .Page "assistant"}}{{template "assistant" .}}{{end}}
-   {{if eq .Page "skills"}}{{template "skills" .}}{{end}}
+   {{if and (ne .Page "settings") .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
+   {{if and (ne .Page "settings") .CodexHold (ne .Page "codex-usage")}}<aside class="callout alert">Codex jobs are on hold. <a href="/agents/codex/usage">View quota status</a>.</aside>{{end}}
+   {{if eq .Page "settings"}}{{template "settings" .}}{{end}}
+   {{if .Resource.View}}{{template "resource-page" .}}{{end}}
+   {{if eq .Page "assistant" "assistant-settings"}}{{template "assistant" .}}{{end}}
    {{if eq .Page "variables"}}{{template "variables" .}}{{end}}
    {{if eq .Page "dashboard"}}{{template "dashboard" .}}{{end}}
    {{if eq .Page "project"}}{{template "project-form" .}}{{end}}
    {{if eq .Page "new"}}{{template "intent-form" .}}{{end}}
    {{if eq .Page "intent"}}{{template "detail" .}}{{end}}
-   {{if eq .Page "agents"}}{{template "agents" .}}{{end}}
-   {{if eq .Page "runtimes"}}{{template "runtimes" .}}{{end}}
-   {{if eq .Page "new-runtime"}}{{template "runtime-form" .}}{{end}}
-   {{if eq .Page "runtime"}}{{template "runtime" .}}{{end}}
-   {{if eq .Page "agent-runtime"}}{{template "agent-runtime" .}}{{end}}
-   {{if eq .Page "agent"}}{{template "agent" .}}{{end}}
    {{if eq .Page "codex-usage"}}{{template "codex-usage" .}}{{end}}
   </div>
  </main>
@@ -68,6 +75,22 @@
 {{end}}
 </body>
 </html>
+{{end}}
+
+{{define "page-title" -}}
+ {{if eq .Page "settings"}}General settings
+ {{- else if eq .Page "assistant-settings"}}Assistant settings
+ {{- else if eq .Page "assistant"}}Garden Assistant
+ {{- else if .Resource.View}}{{.Resource.Title}}
+ {{- else if eq .Page "codex-usage"}}Codex Usage
+ {{- else if .SettingsSection}}{{.SettingsSection}}
+ {{- else if eq .Page "login"}}Sign in
+ {{- else if eq .Page "intent"}}{{.Intent.Title}}
+ {{- else if eq .Page "new"}}New intent
+ {{- else if eq .Page "project"}}Add project
+ {{- else if .Project.ID}}{{.Project.Name}}
+ {{- else}}Workspace
+ {{- end -}}
 {{end}}
 
 {{define "error"}}{{if .}}<p class="callout alert" role="alert">{{.}}</p>{{end}}{{end}}

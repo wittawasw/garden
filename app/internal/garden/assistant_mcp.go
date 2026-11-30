@@ -27,6 +27,15 @@ func (w *Web) RegisterMCP(m *http.ServeMux, token string) {
 			http.Error(rw, "Unauthorized", 401)
 			return
 		}
+		var enabled bool
+		if err := w.s.db.QueryRowContext(r.Context(), "SELECT enabled FROM mcp_resources WHERE name='internal'").Scan(&enabled); err != nil {
+			w.fail(rw, err)
+			return
+		}
+		if !enabled {
+			http.Error(rw, "Internal MCP is disabled.", 503)
+			return
+		}
 		var req struct {
 			Version string `json:"jsonrpc"`
 			ID      json.RawMessage

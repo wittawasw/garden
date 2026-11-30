@@ -1,0 +1,252 @@
+package garden
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+type Store struct {
+	db   *sql.DB
+	dir  string
+	lock *os.File
+}
+
+type Project struct {
+	ID         int64
+	Name, Path string
+}
+
+type Intent struct {
+	ID, ProjectID, Due                                                              int64
+	Title, Goal, Check, Agent, Status, Checkpoint, Reason, Image, ProjectName, Base string
+	Attempts, Budget                                                                int
+}
+
+type Attempt struct {
+	ID, IntentID, Started, Finished            int64
+	Status, Session, Head, Tree, Diff, Summary string
+	PGID                                       int
+}
+
+func Open(dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, sub := range []string{dir, filepath.Join(dir, "runs"), filepath.Join(dir, "worktrees"), filepath.Join(dir, "images")} {
+		if err := os.MkdirAll(sub, 0700); err != nil {
+			return nil, err
+		}
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "garden.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("lock Garden data directory: %w", err)
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.Join(dir, "garden.db"), RawQuery: "_journal_mode=WAL&_synchronous=FULL&_foreign_keys=on&_busy_timeout=5000"}
+	db, err := sql.Open("sqlite3", dsn.String())
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, dir: dir, lock: lock}
+	if err = s.checkSchema(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) checkSchema() error {
+	var tables int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions')`).Scan(&tables); err != nil {
+		return fmt.Errorf("check Garden database schema: %w", err)
+	}
+	if tables != 4 {
+		return errors.New("Garden database schema is incomplete: run make migrate")
+	}
+	return nil
+}
+
+func (s *Store) Close() { s.db.Close(); s.lock.Close() }
+
+const intentFields = `i.id, i.project_id, i.title, i.goal, i.check_cmd, i.agent, i.status, i.checkpoint,
+i.reason, i.image, i.attempts, i.budget, i.due, p.name, i.base`
+
+type scanner interface{ Scan(...any) error }
+
+func readIntent(row scanner) (Intent, error) {
+	var i Intent
+	err := row.Scan(&i.ID, &i.ProjectID, &i.Title, &i.Goal, &i.Check, &i.Agent, &i.Status, &i.Checkpoint, &i.Reason, &i.Image, &i.Attempts, &i.Budget, &i.Due, &i.ProjectName, &i.Base)
+	return i, err
+}
+
+func (s *Store) intents(project int64) ([]Intent, error) {
+	rows, err := s.db.Query(`SELECT `+intentFields+` FROM intents i JOIN projects p ON p.id=i.project_id
+ WHERE (?=0 OR i.project_id=?) ORDER BY CASE i.status WHEN 'running' THEN 0 WHEN 'interrupted' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,i.id DESC`, project, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Intent
+	for rows.Next() {
+		i, err := readIntent(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, i)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) intent(id int64) (Intent, error) {
+	return readIntent(s.db.QueryRow("SELECT "+intentFields+" FROM intents i JOIN projects p ON p.id=i.project_id WHERE i.id=?", id))
+}
+
+func (s *Store) projects() ([]Project, error) {
+	rows, err := s.db.Query("SELECT id,name,path FROM projects ORDER BY name,id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var projects []Project
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path); err != nil {
+			return nil, err
+		}
+		projects = append(projects, p)
+	}
+	return projects, rows.Err()
+}
+
+func (s *Store) attempts(id int64) ([]Attempt, error) {
+	rows, err := s.db.Query(`SELECT id,intent_id,started,finished,status,session,head,tree,diff,summary,pgid
+ FROM attempts WHERE intent_id=? ORDER BY id DESC`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var attempts []Attempt
+	for rows.Next() {
+		var a Attempt
+		if err := rows.Scan(&a.ID, &a.IntentID, &a.Started, &a.Finished, &a.Status, &a.Session, &a.Head, &a.Tree, &a.Diff, &a.Summary, &a.PGID); err != nil {
+			return nil, err
+		}
+		attempts = append(attempts, a)
+	}
+	return attempts, rows.Err()
+}
+
+func (s *Store) recoverRuns() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE intents SET status='interrupted',reason='Garden stopped during an attempt. Confirm its processes have exited to release the queue.'
+ WHERE id IN (SELECT intent_id FROM attempts WHERE status='running')`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE attempts SET status='interrupted',finished=? WHERE status='running'", time.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) claim() (Intent, Project, Attempt, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Intent{}, Project{}, Attempt{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	i, err := readIntent(tx.QueryRow(`SELECT `+intentFields+` FROM intents i JOIN projects p ON p.id=i.project_id
+ WHERE i.status='queued' AND i.due<=? AND NOT EXISTS (SELECT 1 FROM intents WHERE status='interrupted')
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now))
+	if err != nil {
+		return i, Project{}, Attempt{}, err
+	}
+	p := Project{ID: i.ProjectID, Name: i.ProjectName}
+	if err = tx.QueryRow("SELECT path FROM projects WHERE id=?", p.ID).Scan(&p.Path); err != nil {
+		return i, p, Attempt{}, err
+	}
+	var a Attempt
+	a.IntentID = i.ID
+	err = tx.QueryRow("SELECT session FROM attempts WHERE intent_id=? ORDER BY id DESC LIMIT 1", i.ID).Scan(&a.Session)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return i, p, a, err
+	}
+	result, err := tx.Exec("INSERT INTO attempts(intent_id,started) VALUES (?,?)", i.ID, now)
+	if err != nil {
+		return i, p, a, err
+	}
+	if a.ID, err = result.LastInsertId(); err != nil {
+		return i, p, a, err
+	}
+	i.Attempts++
+	if _, err = tx.Exec("UPDATE intents SET status='running',attempts=?,reason='' WHERE id=?", i.Attempts, i.ID); err != nil {
+		return i, p, a, err
+	}
+	return i, p, a, tx.Commit()
+}
+
+func (s *Store) finish(a Attempt, state, reason, checkpoint string, due int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	if err = tx.QueryRow("SELECT status FROM intents WHERE id=?", a.IntentID).Scan(&current); err != nil {
+		return err
+	}
+	if state != "interrupted" {
+		switch current {
+		case "pausing":
+			state, reason, a.Status = "paused", "Paused by you.", "paused"
+		case "cancelling":
+			state, reason, a.Status = "cancelled", "Cancelled by you.", "cancelled"
+		}
+	}
+	if _, err = tx.Exec(`UPDATE attempts SET status=?,finished=?,session=?,head=?,tree=?,diff=?,summary=? WHERE id=?`,
+		a.Status, time.Now().Unix(), a.Session, a.Head, a.Tree, a.Diff, a.Summary, a.ID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE intents SET status=?,reason=?,due=?,checkpoint=CASE WHEN ?='' THEN checkpoint ELSE ? END WHERE id=?`,
+		state, reason, due, checkpoint, checkpoint, a.IntentID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) logPath(id int64) string {
+	return filepath.Join(s.dir, "runs", fmt.Sprintf("%d.log", id))
+}
+
+func (s *Store) workPath(id int64) string { return filepath.Join(s.dir, "worktrees", fmt.Sprint(id)) }
+
+func (s *Store) imagePath(name string) string {
+	return filepath.Join(s.dir, "images", filepath.Base(name))
+}
+
+func clip(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return strings.ToValidUTF8(text[:limit], "") + "\n[Truncated]"
+}

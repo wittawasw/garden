@@ -1,88 +1,32 @@
-# Go Web Template
+# Garden
 
-A template for web development in Go with PostgreSQL database.
+Garden is a single-user dashboard for following development intents across local Git projects. A persistent scheduler runs Codex CLI or OpenCode CLI, captures checkpoints and Git changes, and independently runs the acceptance command.
 
-## Requirements
+## Run locally
 
-- Ubuntu or Debian
-- Go 1.22.2 or newer
-- Ruby 3.2 or newer and Bundler (ActiveRecord 8 requires Ruby 3.2+)
-- PostgreSQL, libpq-dev, build-essential, and ruby-dev matching your Ruby version
-- Overmind and tmux
-
-Install Go, Ruby, Bundler, and Overmind before continuing. Use a supported Ruby
-version rather than an older distribution default.
+Use macOS or Linux with Go 1.22+, Ruby with Bundler, Git, and a C compiler for the SQLite driver. Install and authenticate the CLIs you use before queuing an intent. OpenCode must support `opencode run --standalone --format json`, which isolates Garden runs from your interactive OpenCode service.
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y postgresql libpq-dev build-essential tmux
-sudo systemctl enable --now postgresql
-sudo -u postgres createuser --login --createdb --pwprompt starter
 bundle install
-cp .env.example .env
-make setup
+export GARDEN_USERNAME=garden
+export GARDEN_PASSWORD='replace-with-your-password'
 make run
 ```
 
-Set the PostgreSQL role password to match DATABASE_URL in .env.
-Open http://localhost:8080/healthz.
+Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on loopback by default. If exposing it beyond your computer, keep it behind HTTPS. Commands run with your local user's permissions, so register repositories you trust and use acceptance commands you intend to execute.
 
-## Commands
+- Run Garden from the repository root. `make run` runs the Ruby migrations before starting the server. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
+- Set `GARDEN_DATA_DIR` to use another local directory. Relative paths are resolved from the working directory.
+- `PORT` changes the port. The default is `8080`.
+- `GARDEN_CODEX` and `GARDEN_OPENCODE` override the command paths.
 
-```sh
-make build
-make setup
-make migrate
-make rollback
-make run
-make down
-make test
-make fmt
-```
+## Run an intent
 
-Run commands from the repository root. Migrations use the root Gemfile and
-Rakefile, with ActiveRecord migrations under `migrate/db/migrate`. `make setup`
-creates the configured database and applies migrations. Database creation
-requires a PostgreSQL role with CREATEDB permission.
+1. Use **Choose folder** to register a local Git repository with an initial commit. On Linux, the desktop dialog requires Zenity or KDialog.
+2. Enter an outcome, constraints, a check command such as `go test ./...`, an agent, and an attempt limit. Attach an image if useful.
+3. Save a draft or queue the intent. Garden creates a detached worktree from the project's HEAD. It serializes runs and preserves each worktree across attempts.
+4. Watch output and review the saved checkpoint, acceptance result, Git diff, and checked tree. A successful check verifies the recorded tree. Garden leaves the worktree available for review and integration.
 
-Overmind loads the root .env and starts the web process using Procfile.
-`make run` starts it in the background or restarts an existing web process.
-`make down` stops the application. PostgreSQL runs as a host service.
-Rake loads the same .env through dotenv. Existing process environment variables
-take precedence over .env values. Local database connections use localhost.
+Garden backs off before retrying and pauses on stalled work, an explicit agent blocker, or an exhausted budget. If a process was interrupted by an unexpected shutdown, verify that it stopped and use **Release scheduler** before resuming. Garden will hold the queue until that recovery is resolved. A normal shutdown stops the active process group and preserves its progress. Each captured tree is retained under a local Git ref in `refs/garden/snapshots/`.
 
-Run the Go test suite with `make test`.
-
-## Production
-
-Install the same host dependencies, run `bundle install`, and configure .env
-with APP_ENV=production and the production DATABASE_URL and HTTP_PORT.
-Provision the database and role before migrating.
-
-```sh
-make build
-make migrate
-make run-production
-```
-
-The binary is built at `bin/server`. Procfile.production runs it through
-Overmind with automatic process restart. Run `make run-production` under a
-host service manager for startup on boot and supervisor recovery. Keep .env
-on the host and out of version control.
-
-## Migration naming
-
-Always prefix migration filenames with a 14-digit timestamp in `YYYYMMDDhhmmss` format (24-hour time), followed by an underscore and a descriptive name. Do not use sequential numbers such as `001`.
-
-Example: `20261115100630_create_example_records.rb`.
-
-Use the creation timestamp for each new migration and keep prefixes unique so migrations run in chronological order.
-
-## Rename project
-
-```sh
-scripts/rename.sh example.com/my-project my_project_development
-```
-
-The first argument sets the Go module and project name. The second sets the
-PostgreSQL database name in environment examples and migration defaults.
+Run `make test` for the local suite.

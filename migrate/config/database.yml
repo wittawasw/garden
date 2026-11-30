@@ -1,8 +1,7 @@
 default: &default
-  adapter: postgresql
-  encoding: unicode
+  adapter: sqlite3
+  timeout: 5000
   pool: <%= ENV.fetch("DATABASE_POOL", 5) %>
-  url: <%= ENV.fetch("DATABASE_URL", "postgres://starter:starter@localhost:5432/starter_development") %>
 
 development:
   <<: *default

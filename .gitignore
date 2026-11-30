@@ -1,6 +1,13 @@
 .env
 .env.development
 .env.production
+.garden/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 /app/server
 /bin/
 .overmind.sock

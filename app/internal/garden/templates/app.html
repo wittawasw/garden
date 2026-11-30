@@ -1,0 +1,206 @@
+{{define "layout"}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
+<link rel="stylesheet" href="/garden-assets/garden.css">
+<script src="/garden-assets/garden.js" defer></script>
+</head>
+<body>
+{{if eq .Page "login"}}
+<main class="login-wrap">
+ <section class="panel login">
+  <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> Garden</div>
+  <h1>Sign in</h1>
+  {{template "error" .Error}}
+  <form method="post" action="/login" class="form">
+   <label>Username<input name="username" autocomplete="username" required autofocus></label>
+   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+   <button class="button primary" type="submit">Sign in</button>
+  </form>
+ </section>
+</main>
+{{else}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+ <aside class="sidebar">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span> Garden</a>
+  <nav aria-label="Workspace">
+   <a href="/" class="nav-link{{if and (eq .Page "dashboard") (not .Project.ID)}} selected{{end}}" {{if and (eq .Page "dashboard") (not .Project.ID)}}aria-current="page"{{end}}><span aria-hidden="true" class="nav-icon">▦</span> Overview</a>
+  </nav>
+  <nav class="projects" aria-label="Projects">
+   <div class="nav-heading"><span>Projects</span><a class="icon-button" href="/projects/new" aria-label="Add project" title="Add project">+</a></div>
+   {{range .Projects}}
+   <a href="/projects/{{.ID}}" class="nav-link{{if or (and (eq $.Page "dashboard") (eq $.Project.ID .ID)) (and (eq $.Page "intent") (eq $.Intent.ProjectID .ID))}} selected{{end}}" {{if and (eq $.Page "dashboard") (eq $.Project.ID .ID)}}aria-current="page"{{end}}><span class="folder-icon" aria-hidden="true"></span><span class="overflow">{{.Name}}</span></a>
+   {{else}}<p class="nav-empty">No projects yet</p>{{end}}
+  </nav>
+  <form method="post" action="/logout" class="signout">
+   <input type="hidden" name="csrf" value="{{.CSRF}}">
+   <button class="nav-link" type="submit"><span aria-hidden="true" class="nav-icon">↪</span> Sign out</button>
+  </form>
+ </aside>
+ <main class="workspace" id="main">
+  <div class="content">
+   {{if .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
+   {{if eq .Page "dashboard"}}{{template "dashboard" .}}{{end}}
+   {{if eq .Page "project"}}{{template "project-form" .}}{{end}}
+   {{if eq .Page "new"}}{{template "intent-form" .}}{{end}}
+   {{if eq .Page "intent"}}{{template "detail" .}}{{end}}
+  </div>
+ </main>
+</div>
+{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "error"}}{{if .}}<p class="callout alert" role="alert">{{.}}</p>{{end}}{{end}}
+
+{{define "dashboard"}}
+<header class="page-header">
+ <div>
+  <h1>{{if .Project.ID}}{{.Project.Name}}{{else}}Overview{{end}}</h1>
+  {{if .Project.ID}}<p class="mono path">{{.Project.Path}}</p>{{else}}<p>Track what you want to build and where each project stands.</p>{{end}}
+ </div>
+ <div class="actions">
+  {{if not .Project.ID}}<a href="/projects/new" class="button">Add project</a>{{end}}
+  {{if .Projects}}<a href="/intents/new{{if .Project.ID}}?project={{.Project.ID}}{{end}}" class="button primary"><span aria-hidden="true">+</span> New intent</a>{{end}}
+ </div>
+</header>
+<dl class="metrics" aria-label="Intent counts">
+ <div><dt><span class="signal green" aria-hidden="true">◉</span> Running</dt><dd>{{.Running}}</dd></div>
+ <div><dt><span class="signal neutral" aria-hidden="true">◷</span> Queued</dt><dd>{{.Queued}}</dd></div>
+ <div><dt><span class="signal red" aria-hidden="true">!</span> Needs attention</dt><dd>{{.NeedsAttention}}</dd></div>
+ <div><dt><span class="signal green" aria-hidden="true">✓</span> Verified</dt><dd>{{.Verified}}</dd></div>
+</dl>
+<section class="panel intent-panel" aria-labelledby="intent-heading">
+ <header class="panel-header"><h2 id="intent-heading">Intents</h2><span class="count">{{len .Intents}}</span></header>
+ {{if .Intents}}
+ <ul class="intent-list">
+  {{range .Intents}}
+  <li>
+   <div class="intent-name"><a href="/intents/{{.ID}}">{{.Title}}</a><p>{{if not $.Project.ID}}{{.ProjectName}} · {{end}}{{if eq .Agent "codex"}}Codex{{else}}OpenCode{{end}}</p>{{if .Reason}}<p class="reason">{{.Reason}}</p>{{end}}</div>
+   <div class="intent-state">{{template "status" .Status}}{{if eq .Status "queued"}}<time class="meta">{{time .Due}}</time>{{end}}</div>
+  </li>
+  {{end}}
+ </ul>
+ {{else}}
+ <div class="empty">
+  <span class="empty-icon" aria-hidden="true">◎</span>
+  {{if .Projects}}
+  <h3>No intents yet</h3>
+  <p>Define an outcome and the check Garden should use to verify it.</p>
+  <a class="button" href="/intents/new{{if .Project.ID}}?project={{.Project.ID}}{{end}}">Create intent</a>
+  {{else}}
+  <h3>Add your first project</h3>
+  <p>Connect a local Git repository to create and run intents.</p>
+  <a class="button" href="/projects/new">Add project</a>
+  {{end}}
+ </div>
+ {{end}}
+</section>
+{{end}}
+
+{{define "status"}}<span class="status status-{{.}}"><span aria-hidden="true">{{if eq . "complete"}}✓{{else if or (eq . "blocked") (eq . "interrupted")}}!{{else if eq . "queued"}}◷{{else}}●{{end}}</span>{{label .}}</span>{{end}}
+
+{{define "project-form"}}
+<a href="/" class="back">Overview</a>
+<header class="page-header"><div><h1>Add project</h1><p>Register a local Git repository.</p></div></header>
+<section class="panel form-panel">{{template "error" .Error}}
+<form class="form" method="post" action="/projects">
+ <input name="csrf" type="hidden" value="{{.CSRF}}">
+ <label>Project name<input name="name" value="{{.Project.Name}}" placeholder="My project" maxlength="120" required autofocus></label>
+ <label>Repository path<input name="path" value="{{.Project.Path}}" class="mono" placeholder="/path/to/repository" required></label>
+ <button class="button" type="button" data-directory-picker="/projects/choose-directory" hidden>Choose folder…</button>
+ <p class="help" data-directory-status role="status" hidden></p>
+ <div class="actions"><button class="button primary" type="submit">Add project</button><a class="button" href="/">Cancel</a></div>
+</form>
+</section>
+{{end}}
+
+{{define "intent-form"}}
+<a href="/" class="back">Overview</a>
+<header class="page-header"><div><h1>New intent</h1><p>Describe what you want Garden to accomplish.</p></div></header>
+{{if not .Projects}}<div class="callout">Add a <a href="/projects/new">project</a> to create an intent.</div>{{else}}
+<section class="panel form-panel">{{template "error" .Error}}
+<form class="form" method="post" action="/intents" enctype="multipart/form-data">
+ <input name="csrf" type="hidden" value="{{.CSRF}}">
+ <div class="form-grid">
+  <label>Project<select name="project" required><option value="">Select a project</option>{{range .Projects}}<option value="{{.ID}}" {{if eq .ID $.Intent.ProjectID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+  <label>Agent<select name="agent"><option value="codex" {{if eq .Intent.Agent "codex"}}selected{{end}}>Codex CLI</option><option value="opencode" {{if eq .Intent.Agent "opencode"}}selected{{end}}>OpenCode CLI</option></select></label>
+ </div>
+ <label>Title<input name="title" value="{{.Intent.Title}}" maxlength="150" required></label>
+ <label>Outcome and constraints<textarea name="goal" rows="5" maxlength="20000" required>{{.Intent.Goal}}</textarea></label>
+ <label>Acceptance command<input name="check" class="mono" placeholder="go test ./..." value="{{.Intent.Check}}" maxlength="3000" required><span class="help">Runs in the intent’s worktree. A passing exit code verifies the outcome.</span></label>
+ <div class="form-grid">
+  <label>Attempt limit<input name="budget" type="number" min="1" max="12" value="{{.Intent.Budget}}" required></label>
+  <label>Reference image <span class="help">Optional, up to 8 MB</span><input name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+ </div>
+ <div class="actions"><button class="button primary" name="action" value="queue">Queue intent</button><button class="button" name="action" value="draft">Save draft</button></div>
+</form>
+</section>
+{{end}}
+{{end}}
+
+{{define "detail"}}
+{{$i := .Intent}}
+<a href="/projects/{{$i.ProjectID}}" class="back">{{$i.ProjectName}}</a>
+<header class="page-header">
+ <div><h1>{{$i.Title}}</h1><div class="heading-meta">{{template "status" $i.Status}}<span>{{if eq $i.Agent "codex"}}Codex CLI{{else}}OpenCode CLI{{end}}</span><span>{{$i.Attempts}} / {{$i.Budget}} attempts</span></div></div>
+ <form class="actions" method="post" action="/intents/{{$i.ID}}/control">
+  <input name="csrf" type="hidden" value="{{.CSRF}}">
+  {{if eq $i.Status "draft"}}<button class="button primary" name="action" value="start">Queue intent</button>{{end}}
+  {{if or (eq $i.Status "blocked") (eq $i.Status "paused")}}<button class="button primary" name="action" value="start">{{if ge $i.Attempts $i.Budget}}Resume with 4 more attempts{{else}}Resume{{end}}</button>{{end}}
+  {{if or (eq $i.Status "queued") (eq $i.Status "running")}}<button class="button" name="action" value="pause">Pause</button>{{end}}
+  {{if or (eq $i.Status "draft") (eq $i.Status "queued") (eq $i.Status "running") (eq $i.Status "paused") (eq $i.Status "blocked") (eq $i.Status "pausing")}}<button class="button" name="action" value="cancel">Cancel intent</button>{{end}}
+ </form>
+</header>
+{{if $i.Reason}}<p class="callout{{if or (eq $i.Status "blocked") (eq $i.Status "interrupted")}} alert{{end}}">{{$i.Reason}}</p>{{end}}
+{{if eq $i.Status "queued"}}<p class="queued-time">Eligible to run {{time $i.Due}}.</p>{{end}}
+{{if eq $i.Status "interrupted"}}
+<form class="panel recovery" method="post" action="/intents/{{$i.ID}}/control">
+ <input name="csrf" type="hidden" value="{{.CSRF}}">
+ <label class="checkbox"><input name="confirmed" type="checkbox" value="yes" required> I confirmed that the previous CLI and its child processes have stopped.</label>
+ <button class="button" name="action" value="recover">Release scheduler</button>
+</form>
+{{end}}
+<div class="detail-grid">
+ <section class="panel card"><h2>Outcome</h2><p class="pretext">{{$i.Goal}}</p><h3>Acceptance command</h3><code class="command">{{$i.Check}}</code>
+ {{if .Worktree}}<h3>Git worktree</h3><p class="mono meta">{{.Worktree}}</p>{{end}}
+ {{if $i.Image}}<h3>Reference image</h3><a href="/intents/{{$i.ID}}/image"><img class="reference" src="/intents/{{$i.ID}}/image" alt="Attached reference"></a>{{end}}
+ </section>
+ <section class="panel card"><h2>Checkpoint</h2>
+ {{if or (eq $i.Status "draft") (eq $i.Status "blocked") (eq $i.Status "paused") (eq $i.Status "interrupted")}}
+ <form class="form" method="post" action="/intents/{{$i.ID}}/checkpoint">
+  <input name="csrf" type="hidden" value="{{.CSRF}}">
+  <label>Context for the next attempt<textarea name="checkpoint" rows="4" maxlength="12000">{{$i.Checkpoint}}</textarea></label>
+  <button class="button" type="submit">Save checkpoint</button>
+ </form>
+ {{else}}{{if $i.Checkpoint}}<p class="pretext">{{$i.Checkpoint}}</p>{{else}}<p class="muted">No checkpoint saved yet.</p>{{end}}{{end}}
+ </section>
+</div>
+<section class="panel output-panel">
+ <header class="panel-header"><h2>Latest run output</h2>{{with indexOrNil .Attempts}}<a class="small-link" href="/runs/{{.ID}}/log">Download log</a>{{end}}</header>
+ <pre class="console" id="run-output" {{if or (active $i.Status) (eq $i.Status "queued")}}data-live="/intents/{{$i.ID}}/live" data-state="{{$i.Status}}"{{end}}>{{if .LastOutput}}{{.LastOutput}}{{else}}Waiting for run output.{{end}}</pre>
+</section>
+{{if .Attempts}}
+<section class="panel attempt-panel">
+ <header class="panel-header"><h2>Attempt history</h2><span class="count">{{len .Attempts}}</span></header>
+ {{range .Attempts}}
+ <details class="attempt">
+  <summary><span>Run {{.ID}} <small>{{time .Started}}</small></span>{{template "status" .Status}}</summary>
+  <div class="attempt-body">
+   {{if .Summary}}<p class="pretext">{{.Summary}}</p>{{end}}
+   {{if .Session}}<p class="mono meta">Session {{.Session}}</p>{{end}}
+   {{if .Head}}<p class="mono meta">HEAD {{.Head}}</p>{{end}}
+   {{if .Tree}}<p class="mono meta">Tree {{.Tree}}</p>{{end}}
+   <p><a class="small-link" href="/runs/{{.ID}}/log">Download log</a></p>
+   {{if .Diff}}<pre class="console">{{.Diff}}</pre>{{end}}
+  </div>
+ </details>
+ {{end}}
+</section>
+{{end}}
+{{end}}

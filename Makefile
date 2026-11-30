@@ -1,28 +1,17 @@
-.PHONY: down build setup migrate rollback run run-production test fmt
-
-down:
-	overmind quit
+.PHONY: build migrate run test fmt
 
 build:
 	cd app && go build -trimpath -o ../bin/server ./cmd/server
-
-setup:
-	bundle exec rake db:setup
+	@if [ "$$(uname -s)" = Darwin ] && ! codesign --verify bin/server 2>/dev/null; then codesign --force --sign - bin/server; fi
 
 migrate:
-	bundle exec rake db:migrate
+	umask 077 && GARDEN_DATA_DIR="$${GARDEN_DATA_DIR:-.garden}" bundle exec rake db:migrate
 
-rollback:
-	bundle exec rake db:rollback
-
-run:
-	@if overmind status >/dev/null 2>&1; then overmind restart web; else overmind start -D -f Procfile; fi
-
-run-production:
-	overmind start -f Procfile.production --auto-restart all
+run: build migrate
+	./bin/server
 
 test:
-	cd app && go test ./...
+	cd app && go test -ldflags=-linkmode=external ./...
 
 fmt:
-	cd app && gofmt -w $$(find . -name '*.go' -type f)
+	cd app && gofmt -w cmd internal

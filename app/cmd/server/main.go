@@ -41,6 +41,10 @@ func run() error {
 	}
 	mux := routes()
 	web.Register(mux)
+	web.RegisterMCP(mux, os.Getenv("GARDEN_MCP_TOKEN"))
+	if err = os.Unsetenv("GARDEN_MCP_TOKEN"); err != nil {
+		return err
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", env("PORT", "8080")))
 	if err != nil {

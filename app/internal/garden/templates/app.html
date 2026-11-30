@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if eq .Page "runtimes"}}Runtimes{{else if eq .Page "new-runtime"}}Add Runtime{{else if eq .Page "codex-usage"}}Codex Usage{{else if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime")}}AI Agents{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
+<title>{{if eq .Page "assistant"}}Garden Assistant{{else if eq .Page "login"}}Sign in{{else if eq .Page "intent"}}{{.Intent.Title}}{{else if eq .Page "new"}}New intent{{else if eq .Page "project"}}Add project{{else if eq .Page "runtimes"}}Runtimes{{else if eq .Page "new-runtime"}}Add Runtime{{else if eq .Page "codex-usage"}}Codex Usage{{else if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime")}}AI Agents{{else if .Project.ID}}{{.Project.Name}}{{else}}Workspace{{end}} · Garden</title>
 <link rel="stylesheet" href="/garden-assets/garden.css">
 <script src="/garden-assets/garden.js" defer></script>
 </head>
@@ -30,6 +30,7 @@
   <nav aria-label="Workspace">
    <a href="/" class="nav-link{{if and (eq .Page "dashboard") (not .Project.ID)}} selected{{end}}" {{if and (eq .Page "dashboard") (not .Project.ID)}}aria-current="page"{{end}}><span aria-hidden="true" class="nav-icon">▦</span> Overview</a>
    <a href="/agents" class="nav-link{{if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime") (eq .Page "runtimes") (eq .Page "new-runtime") (eq .Page "codex-usage")}} selected{{end}}"><span aria-hidden="true" class="nav-icon">◇</span> AI Agents</a>
+   <a href="/assistant" class="nav-link">Garden Assistant</a>
    <a href="/skills" class="nav-link{{if eq .Page "skills"}} selected{{end}}">Skills</a>
   </nav>
   <nav class="projects" aria-label="Projects">
@@ -47,6 +48,7 @@
   <div class="content">
    {{if .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
    {{if and .CodexHold (ne .Page "codex-usage")}}<aside class="callout alert">Codex jobs are on hold. <a href="/agents/codex/usage">View quota status</a>.</aside>{{end}}
+   {{if eq .Page "assistant"}}{{template "assistant" .}}{{end}}
    {{if eq .Page "skills"}}{{template "skills" .}}{{end}}
    {{if eq .Page "variables"}}{{template "variables" .}}{{end}}
    {{if eq .Page "dashboard"}}{{template "dashboard" .}}{{end}}
@@ -166,7 +168,7 @@
  <div><h1>{{$i.Title}}</h1><div class="heading-meta">{{template "status" $i.Status}}<span>{{$i.AgentLabel}}</span>{{if $i.Profile.Model}}<span>{{$i.Profile.Model}}</span>{{end}}<span>{{$i.Attempts}} / {{$i.Budget}} attempts</span></div></div>
  <form class="actions" method="post" action="/intents/{{$i.ID}}/control">
   <input name="csrf" type="hidden" value="{{.CSRF}}">
-  {{if eq $i.Status "draft"}}<button class="button primary" name="action" value="start">Queue intent</button>{{end}}
+  {{if eq $i.Status "draft"}}{{if not $i.Agent}}<label>Execution agent<select name="agent">{{range .Agents}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label><label>Acceptance command<input name="check" maxlength="3000"></label>{{end}}<button class="button primary" name="action" value="start">Queue intent</button>{{end}}
   {{$attempt := indexOrNil .Attempts}}
   {{if and (eq $i.Status "blocked") $attempt (eq $attempt.Status "integration-blocked")}}
    <button class="button primary" name="action" value="integrate">Retry integration</button>

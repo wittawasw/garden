@@ -99,3 +99,59 @@ if (output) {
   output.scrollTop = output.scrollHeight;
   window.setTimeout(follow, 500);
 }
+
+if (location.hash === "#assistant-settings") {
+  document.querySelector("#assistant-settings")?.setAttribute("open", "");
+}
+
+const assistantChat = document.querySelector('#assistant-chat');
+if (assistantChat) {
+  const history = [];
+  assistantChat.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = assistantChat.querySelector('button');
+    if (button.disabled) return;
+    button.disabled = true;
+    const form = new URLSearchParams(new FormData(assistantChat));
+    const message = form.get('message');
+    form.set('history', JSON.stringify(history.slice(-12)));
+    const replies = document.querySelector('#assistant-replies');
+    const question = document.createElement('p');
+    question.textContent = message;
+    const answer = document.createElement('p');
+    replies.append(question, answer);
+    const display = (line) => {
+      const update = JSON.parse(line);
+      if (update.error) throw new Error(update.error);
+      if (update.text) answer.append(document.createTextNode(update.text));
+      if (update.draft) {
+        const link = document.createElement('a');
+        link.href = update.draft.url;
+        link.textContent = update.draft.title;
+        answer.append(document.createTextNode(' Draft created. '), link);
+      }
+    };
+    try {
+      const response = await fetch(assistantChat.action, {method: 'POST', body: form});
+      if (!response.ok || !response.headers.get('Content-Type')?.includes('ndjson')) {
+        throw new Error('Request failed. Check your session and assistant settings.');
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = '';
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        const lines = (pending + value).split('\n');
+        pending = lines.pop();
+        for (const line of lines) if (line) display(line);
+      }
+      if (pending) display(pending);
+      history.push({role: 'user', content: message}, {role: 'assistant', content: answer.textContent});
+      assistantChat.elements.message.value = '';
+    } catch (error) {
+      answer.append(document.createTextNode(' ' + error.message));
+    } finally {
+      button.disabled = false;
+    }
+  });
+}

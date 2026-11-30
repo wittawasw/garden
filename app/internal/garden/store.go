@@ -86,10 +86,10 @@ func Open(dir string) (*Store, error) {
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 9 {
+	if tables != 12 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil

@@ -93,6 +93,8 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
+	Providers, ProviderAgents                 []assistantOption
+	SelectedAgent                             int64
 	Library                                   []librarySkill
 	Skill                                     librarySkill
 	Variables                                 []projectVariable
@@ -137,6 +139,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /intents/{id}/live", w.auth(w.live))
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
+	w.registerAssistant(mux)
 	w.registerAgents(mux)
 	for _, method := range []string{"GET", "POST"} {
 		for _, route := range []string{"/skills", "/skills/{name}"} {
@@ -509,6 +512,13 @@ func (w *Web) detail(rw http.ResponseWriter, r *http.Request, csrf string) {
 		w.fail(rw, err)
 		return
 	}
+	if d.Intent.Status == "draft" && d.Intent.Agent == "" {
+		d.Agents, err = w.s.profiles(false)
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+	}
 	d.Attempts, err = w.s.attempts(d.Intent.ID)
 	if err != nil {
 		w.fail(rw, err)
@@ -578,6 +588,15 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 		http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 		return
 	}
+	if state == "queued" && i.Agent == "" {
+		p, e := w.s.profile(idValue(r.PostForm.Get("agent")))
+		check := strings.TrimSpace(r.PostForm.Get("check"))
+		if e != nil || p.Archived || check == "" || len(check) > 3000 {
+			http.Error(rw, "Choose an execution agent and enter an acceptance command.", 400)
+			return
+		}
+		i.Profile, i.Agent, i.Check = p, p.Runtime, check
+	}
 	if state == "queued" && i.Status == "draft" && i.Profile.ID != 0 {
 		p, err := w.s.profile(i.Profile.ID)
 		if errors.Is(err, sql.ErrNoRows) || p.Archived {
@@ -604,7 +623,7 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 	if i.Profile.ID != 0 {
 		profile = profileSnapshot(i.Profile)
 	}
-	result, err := w.s.db.Exec("UPDATE intents SET status=?,reason=?,due=?,budget=?,agent_profile=? WHERE id=? AND status=?", state, reason, time.Now().Unix(), budget, profile, id, i.Status)
+	result, err := w.s.db.Exec("UPDATE intents SET status=?,reason=?,due=?,budget=?,agent_profile=?,agent=?,check_cmd=? WHERE id=? AND status=?", state, reason, time.Now().Unix(), budget, profile, i.Agent, i.Check, id, i.Status)
 	if err != nil {
 		w.fail(rw, err)
 		return

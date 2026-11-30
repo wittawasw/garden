@@ -42,3 +42,11 @@ Garden stores managed credential values in owner-only files under its data direc
 Garden backs off before retrying and pauses on stalled work, an explicit agent blocker, or an exhausted budget. If a process was interrupted by an unexpected shutdown, verify that it stopped and use **Release scheduler** before resuming. Garden will hold the queue until that recovery is resolved. A normal shutdown stops the active process group and preserves its progress. Each captured tree is retained under a local Git ref in `refs/garden/snapshots/`.
 
 Run `make test` for the local suite.
+
+## Garden Assistant
+
+Open **Garden Assistant** and expand **Assistant settings**. Add an OpenAI-compatible provider using its API base URL (including the version path, usually /v1) and optional API key. HTTPS and loopback HTTP are supported. The endpoint must support streaming Chat Completions and function calls. Create a named agent with that provider, model ID, and instructions, then assign it to the assistant.
+
+Ask “Draft an intent to add an undo button after deleting a note in Project A.” The assistant can list registered project names and IDs and create a draft. Follow the returned link to choose an execution agent, enter an acceptance command, and queue it. Conversation context lasts until the page is reloaded.
+
+The same tools and instructions are available to local MCP clients. Set GARDEN_MCP_TOKEN to a private random token before starting Garden to enable POST /mcp on its loopback port. Configure a Streamable HTTP client with that endpoint and an Authorization bearer token. The token grants project discovery and draft creation across the workspace.

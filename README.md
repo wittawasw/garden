@@ -24,8 +24,9 @@ Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on lo
 
 1. Open **AI Agents**, select **Go to Runtimes**, and register each CLI once. For Codex, choose **Sign in with ChatGPT** and complete the browser flow. Use a device code when the browser cannot reach the Codex callback.
 2. For OpenCode, paste the shared `opencode.json` in its runtime settings. Garden stores inline credentials in owner-only files and shows references in the editor. Existing OpenCode environment and file references are preserved. You can also use the separate credential form for providers that expose a `/models` endpoint.
-3. Create a named agent under the runtime, pick a model, and enter its prompt and any installed skill names. Create multiple agents to reuse the same runtime with different settings.
-4. To supply OpenCode environment variables, open the registered project's **OpenCode environment** settings and list the names to load from its `.env`. The shared config can reference these using `{env:NAME}`.
+3. Create a named agent under the runtime, pick a model, enter its prompt, and select its Garden skills. Other installed skills can be referenced by name. Create multiple agents to reuse the same runtime with different settings.
+4. Open **Skills** to create a SKILL.md or import a skill from an absolute local folder, including its scripts, references, assets, and agent metadata. List any required project variable names. Queuing an intent pins each selected revision for every retry. **Expose to local Codex** adds a user-level link that follows future edits. Archiving removes the link and keeps queued revisions available.
+5. Open the project's **Environment variables** to store a value privately or read it from the registered checkout's `.env`. New variables default to both Codex CLI and OpenCode CLI. Choose a single runtime to restrict a variable. Garden resolves values for each attempt and validates skill requirements when queuing and launching. Standalone Codex sessions use their own environment.
 
 Garden stores managed credential values in owner-only files under its data directory. The web UI shows only credential status.
 

@@ -36,6 +36,8 @@ case "$1" in
   run)
     [ "${PROJECT_MODEL-}" = fixture ]
     [ -z "${UNSELECTED-}" ]
+    [ "$FIXTURE_TOKEN" = test-only-value ]
+    grep -q "Use pinned instructions." "$XDG_CONFIG_HOME/opencode/skills/check-project/SKILL.md"
     [ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ]
     [ ! -e opencode.json ]
     case "$OPENCODE_CONFIG_CONTENT" in *'"model":"provider/second"'*) ;; *) exit 61 ;; esac
@@ -102,11 +104,21 @@ esac
 			t.Fatalf("runtime picker is missing %s", kind)
 		}
 	}
+	manifest := "---\nname: check-project\ndescription: Check project settings\n---\nUse pinned instructions.\n"
+	request("POST", "/skills", url.Values{"name": {"check-project"}, "action": {"save"}, "manifest": {manifest}, "required": {"PROJECT_MODEL"}}, 303)
+	if html := request("GET", "/skills/check-project", nil, 200); !strings.Contains(html, "Use pinned instructions.") {
+		t.Fatal("skill editor did not display manifest")
+	}
+	varsPath := fmt.Sprintf("/projects/%d/variables", projectID)
+	request("POST", varsPath, url.Values{"name": {"FIXTURE_TOKEN"}, "scope": {"both"}, "source": {"stored"}, "value": {"test-only-value"}}, 303)
+	if html := request("GET", varsPath, nil, 200); !strings.Contains(html, "FIXTURE_TOKEN") || strings.Contains(html, "test-only-value") {
+		t.Fatal("incorrect variable display")
+	}
 	request("POST", fmt.Sprintf("/projects/%d/agent-env", projectID), url.Values{"agent_env": {"PROJECT_MODEL"}}, 303)
 	if html := request("GET", "/agents/new?runtime=opencode", nil, 200); !strings.Contains(html, "provider/first") {
 		t.Fatal("agent form did not render the runtime model catalog")
 	}
-	p := url.Values{"name": {"Reviewer"}, "prompt": {"Original prompt"}, "skills": {"review-skill"}}
+	p := url.Values{"name": {"Reviewer"}, "prompt": {"Original prompt"}, "skills": {"review-skill"}, "managed": {"check-project"}}
 	request("POST", "/agents/new?runtime=opencode", p, 400)
 	p.Set("model", "provider/first")
 	request("POST", "/agents/new?runtime=opencode", p, 303)
@@ -115,6 +127,8 @@ esac
 		"goal": {"Review it"}, "check": {`test -z "${PROJECT_MODEL-}" && test -z "${OPENCODE_CONFIG_CONTENT-}"`}, "budget": {"3"},
 		"action": {"queue"},
 	}, 303)
+	request("POST", "/skills/check-project", url.Values{"action": {"archive"}}, 303)
+	p.Del("managed")
 	p.Set("model", "provider/second")
 	p.Set("prompt", "Changed prompt")
 	request("POST", "/agents/1", p, 303)

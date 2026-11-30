@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,9 +17,10 @@ import (
 )
 
 type Store struct {
-	db   *sql.DB
-	dir  string
-	lock *os.File
+	skillsMu, envMu sync.Mutex
+	db              *sql.DB
+	dir             string
+	lock            *os.File
 }
 
 type Project struct {
@@ -84,10 +86,10 @@ func Open(dir string) (*Store, error) {
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 8 {
+	if tables != 9 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil

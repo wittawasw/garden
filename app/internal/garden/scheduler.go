@@ -73,7 +73,7 @@ func (s *Scheduler) binary(agent string) string {
 
 func (s *Scheduler) command(i Intent, session string, standalone bool) ([]string, io.Reader) {
 	prompt := fmt.Sprintf("Garden intent: %s\nDesired outcome and constraints:\n%s\nOwner's acceptance command:\n%s\nMost recent checkpoint or owner instructions:\n%s\n\nMake a focused step toward the outcome in this worktree. Preserve existing changes. Do not commit, push, deploy, or work outside this worktree. Garden will run the acceptance check independently. End with a brief checkpoint describing what changed and what remains. If an owner decision or missing input prevents progress, end with a line beginning GARDEN_BLOCKED: and explain what you need.", i.Title, i.Goal, i.Check, i.Checkpoint)
-	prompt = i.Profile.instructions(i.Agent) + prompt
+	prompt = i.Profile.instructions(i.Agent, s.store) + prompt
 	if i.Agent == "opencode" {
 		args := []string{"run"}
 		if standalone {
@@ -234,12 +234,18 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 		if err != nil {
 			return finishError(err)
 		}
-		launch, err = s.store.launch(ctx, runtime, p, i.Profile.Model)
+		launch, err = s.store.launch(ctx, runtime, p, i.Profile.Model, i.Profile.Pinned...)
 		if err != nil {
 			return finishError(err)
 		}
 	}
 	defer launch.close()
+	if i.Profile.ID == 0 {
+		launch.env, err = s.store.runtimeVariables(p, i.Agent)
+		if err != nil {
+			return finishError(err)
+		}
+	}
 	chatGPT := i.Agent == "codex" && runtime.AuthMode == "chatgpt"
 	const quotaReason = "Waiting for Codex quota. See Codex Usage for queue status."
 	if i.Agent == "codex" {
@@ -302,6 +308,9 @@ func (s *Scheduler) execute(parent context.Context, i Intent, p Project, a Attem
 		if _, err := s.store.db.Exec("UPDATE intents SET base=? WHERE id=?", i.Base, i.ID); err != nil {
 			return finishError(fmt.Errorf("save worktree base: %w", err))
 		}
+	}
+	if err = s.store.installRunSkills(i.Agent, i.Profile.Pinned); err != nil {
+		return finishError(err)
 	}
 	args, input := s.command(i, a.Session, launch.standalone)
 	note("Running " + i.AgentLabel())

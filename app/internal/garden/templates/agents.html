@@ -114,7 +114,8 @@
   <label>Name<input name="name" value="{{$agent.Name}}" maxlength="120" required></label>
   <label>Model<select name="model" required><option value="">Select a model</option>{{range .Models}}<option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>{{end}}</select></label>
   <label>Custom prompt<textarea name="prompt" rows="6" maxlength="16000">{{$agent.Prompt}}</textarea></label>
-  <label>Skills<textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea><span class="help">Enter the names of installed skills, one per line.</span></label>
+  {{if .Library}}<fieldset><legend>Garden skills</legend>{{range .Library}}{{if not .Archived}}<label><input type="checkbox" name="managed" value="{{.Name}}" {{if selectedSkill $agent.Managed .Name}}checked{{end}}> {{.Name}}</label>{{end}}{{end}}</fieldset>{{end}}
+  <label>Other installed skills<textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea><span class="help">Enter the names of installed skills, one per line.</span></label>
   <button class="button primary" type="submit" {{if not .Models}}disabled{{end}}>{{if $agent.ID}}Save agent{{else}}Create agent{{end}}</button>
  </form>
 </section>

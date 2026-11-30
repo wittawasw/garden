@@ -22,7 +22,8 @@ type agentRuntime struct {
 type agentProfile struct {
 	ID                           int64
 	Runtime, Name, Model, Prompt string
-	Skills                       string
+	Skills, Managed              string
+	Pinned                       []skillRevision
 	Archived                     bool
 }
 
@@ -62,11 +63,11 @@ func (s *Store) saveRuntime(r agentRuntime) error {
 	return err
 }
 
-const profileFields = "id,runtime,name,model,prompt,skills,archived"
+const profileFields = "id,runtime,name,model,prompt,skills,managed_skills,archived"
 
 func scanProfile(row scanner) (agentProfile, error) {
 	var p agentProfile
-	err := row.Scan(&p.ID, &p.Runtime, &p.Name, &p.Model, &p.Prompt, &p.Skills, &p.Archived)
+	err := row.Scan(&p.ID, &p.Runtime, &p.Name, &p.Model, &p.Prompt, &p.Skills, &p.Managed, &p.Archived)
 	return p, err
 }
 
@@ -93,11 +94,11 @@ func (s *Store) profiles(includeArchived bool) ([]agentProfile, error) {
 
 func (s *Store) saveProfile(p agentProfile) (sql.Result, error) {
 	if p.ID == 0 {
-		return s.db.Exec("INSERT INTO ai_agents(runtime,name,model,prompt,skills) VALUES(?,?,?,?,?)",
-			p.Runtime, p.Name, p.Model, p.Prompt, p.Skills)
+		return s.db.Exec("INSERT INTO ai_agents(runtime,name,model,prompt,skills,managed_skills) VALUES(?,?,?,?,?,?)",
+			p.Runtime, p.Name, p.Model, p.Prompt, p.Skills, p.Managed)
 	}
-	return s.db.Exec("UPDATE ai_agents SET name=?,model=?,prompt=?,skills=? WHERE id=? AND runtime=?",
-		p.Name, p.Model, p.Prompt, p.Skills, p.ID, p.Runtime)
+	return s.db.Exec("UPDATE ai_agents SET name=?,model=?,prompt=?,skills=?,managed_skills=? WHERE id=? AND runtime=?",
+		p.Name, p.Model, p.Prompt, p.Skills, p.Managed, p.ID, p.Runtime)
 }
 
 func profileSnapshot(p agentProfile) string {
@@ -105,7 +106,7 @@ func profileSnapshot(p agentProfile) string {
 	return string(data)
 }
 
-func (p agentProfile) instructions(kind string) string {
+func (p agentProfile) instructions(kind string, store *Store) string {
 	if p.ID == 0 {
 		return ""
 	}
@@ -113,7 +114,7 @@ func (p agentProfile) instructions(kind string) string {
 	if p.Prompt != "" {
 		fmt.Fprintf(&b, "Agent instructions:\n%s\n\n", p.Prompt)
 	}
-	if p.Skills != "" {
+	if p.Skills != "" || p.Managed != "" {
 		b.WriteString("Use these skills when doing the work:\n")
 		for _, name := range strings.Fields(p.Skills) {
 			if kind == "codex" {
@@ -121,6 +122,9 @@ func (p agentProfile) instructions(kind string) string {
 			} else {
 				fmt.Fprintf(&b, "- Load %s by ID with the skill tool.\n", name)
 			}
+		}
+		for _, skill := range p.Pinned {
+			fmt.Fprintf(&b, "- Read the pinned %s skill from %q and use its supporting files.\n", skill.Name, filepath.Join(store.revisionDir(skill), "SKILL.md"))
 		}
 		b.WriteString("\n")
 	}

@@ -62,6 +62,14 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 	"active":       func(status string) bool { return status == "running" || status == "pausing" || status == "cancelling" },
 	"runtimeLabel": runtimeLabel,
 	"agentFormURL": agentFormURL,
+	"selectedSkill": func(names, name string) bool {
+		for _, n := range strings.Fields(names) {
+			if n == name {
+				return true
+			}
+		}
+		return false
+	},
 }).ParseFS(assets, "templates/*.html"))
 
 type Web struct {
@@ -85,6 +93,9 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
+	Library                                   []librarySkill
+	Skill                                     librarySkill
+	Variables                                 []projectVariable
 	Page, CSRF, Error, QueueHold, Worktree    string
 	Projects                                  []Project
 	Project                                   Project
@@ -127,6 +138,12 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
 	w.registerAgents(mux)
+	for _, method := range []string{"GET", "POST"} {
+		for _, route := range []string{"/skills", "/skills/{name}"} {
+			mux.HandleFunc(method+" "+route, w.auth(w.skillsPage))
+		}
+		mux.HandleFunc(method+" /projects/{id}/variables", w.auth(w.variablePage))
+	}
 	mux.HandleFunc("GET /ai-agents", w.auth(w.agentsPage))
 	mux.HandleFunc("GET /agents/runtime", w.auth(w.runtimes))
 	mux.HandleFunc("GET /runtimes", w.auth(w.runtimes))
@@ -415,6 +432,17 @@ func (w *Web) createIntent(rw http.ResponseWriter, r *http.Request, csrf string)
 		w.render(rw, 400, d)
 		return
 	}
+	if r.PostForm.Get("action") == "queue" {
+		err = w.s.pinSkills(&i.Profile)
+		if err == nil {
+			err = w.s.queueRequirements(i)
+		}
+		if err != nil {
+			d.Error = err.Error()
+			w.render(rw, 400, d)
+			return
+		}
+	}
 	attachment, err := w.saveImage(r)
 	if err != nil {
 		d.Error = err.Error()
@@ -560,7 +588,17 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 			w.fail(rw, err)
 			return
 		}
+		if err = w.s.pinSkills(&p); err != nil {
+			http.Error(rw, err.Error(), 409)
+			return
+		}
 		i.Profile = p
+	}
+	if state == "queued" {
+		if err = w.s.queueRequirements(i); err != nil {
+			http.Error(rw, err.Error(), 409)
+			return
+		}
 	}
 	profile := ""
 	if i.Profile.ID != 0 {

@@ -1,0 +1,38 @@
+{{define "skills"}}
+<header class="page-header"><h1>Skills</h1>{{if .Skill.Name}}<a class="button" href="/skills">All skills</a>{{end}}</header>
+{{if not .Skill.Name}}
+<section class="panel form-panel"><h2>Skill library</h2>
+{{range .Library}}<div class="actions settings-form"><a href="/skills/{{.Name}}">{{.Name}}</a>{{if .Archived}}Archived{{else if .Exposed}}Available in local Codex{{end}}
+<form method="post" action="/skills/{{.Name}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{if .Archived}}<button class="button" name="action" value="restore">Restore</button>{{else}}
+{{if .Exposed}}<button class="button" name="action" value="hide">Remove from local Codex</button>{{else}}<button class="button" name="action" value="expose">Expose to local Codex</button>{{end}}
+<button class="button" name="action" value="archive">Archive</button>{{end}}</form></div>{{else}}<p>No skills yet.</p>{{end}}</section>
+{{end}}
+<section class="panel form-panel attempt-panel">
+<h2>{{if .Skill.Name}}{{.Skill.Name}}{{else}}Create or import a skill{{end}}</h2>
+<form class="form settings-form" method="post" action="/skills{{if .Skill.Name}}/{{.Skill.Name}}{{end}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Skill.Revision}}">
+{{if not .Skill.Name}}<label>Skill name<input name="name" maxlength="64" required placeholder="review-changes"></label>{{end}}
+<label>SKILL.md<textarea rows="12" name="manifest" spellcheck="false">{{if .Skill.Name}}{{.Skill.Manifest}}{{else}}---
+name: review-changes
+description: Review project changes.
+---
+
+{{end}}</textarea></label>
+<label>Import from local folder<input name="source" placeholder="/absolute/path/to/skill"><span class="help">Import replaces the manifest and supporting files with the folder contents.</span></label>
+<label>Required project variables<textarea name="required" rows="2">{{.Skill.Required}}</textarea></label>
+<button class="button primary" name="action" value="save" {{if .Skill.Archived}}disabled{{end}}>Save skill</button>
+</form></section>{{end}}
+
+{{define "variables"}}
+<a href="/projects/{{.Project.ID}}" class="back">{{.Project.Name}}</a><header class="page-header"><h1>Environment variables</h1></header>
+<section class="panel form-panel"><h2>Project variables</h2>
+{{range .Variables}}<form class="actions settings-form" method="post"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}">
+<strong>{{.Name}}</strong><span>{{if .SecretFile}}Stored value{{else}}Project .env{{end}} · {{if eq .Scope "both"}}Both runtimes{{else}}{{runtimeLabel .Scope}}{{end}}</span><button class="button" name="action" value="remove">Remove</button></form>{{else}}<p>No variables configured.</p>{{end}}</section>
+<section class="panel form-panel attempt-panel"><h2>Add or update a variable</h2>
+<form class="form settings-form" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Name<input name="name" required></label>
+<label>Runtime<select name="scope"><option value="both">Codex CLI and OpenCode CLI</option><option value="codex">Codex CLI</option><option value="opencode">OpenCode CLI</option></select></label>
+<label>Source<select name="source"><option value="stored">Stored value</option><option value="dotenv">Project .env</option></select></label>
+<label>Stored value<input name="value" type="password" autocomplete="new-password"><span class="help">Leave blank to keep an existing stored value.</span></label>
+<button class="button primary">Save variable</button></form></section>{{end}}

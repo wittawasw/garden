@@ -78,7 +78,7 @@ func configObject(parent map[string]any, key string) map[string]any {
 	return object
 }
 
-func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, model string) (runtimeLaunch, error) {
+func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, model string, pins ...skillRevision) (runtimeLaunch, error) {
 	binary, err := resolveBinary(r.Binary)
 	if err != nil {
 		return runtimeLaunch{}, err
@@ -87,13 +87,20 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return runtimeLaunch{}, err
 	}
+	env, err := s.runtimeVariables(project, r.Kind)
+	if err != nil {
+		return runtimeLaunch{}, err
+	}
+	if err = checkRequirements(agentProfile{Runtime: r.Kind, Pinned: pins}, env); err != nil {
+		return runtimeLaunch{}, err
+	}
 	launch := runtimeLaunch{binary: binary, dir: dir, close: func() {}}
 	if r.Kind == "codex" {
 		home := filepath.Join(dir, "home")
 		if err = os.MkdirAll(home, 0700); err != nil {
 			return runtimeLaunch{}, err
 		}
-		launch.env = []string{"CODEX_HOME=" + home, "CODEX_API_KEY=", "OPENAI_API_KEY="}
+		launch.env = append(env, "CODEX_HOME="+home, "CODEX_API_KEY=", "OPENAI_API_KEY=")
 		if r.AuthMode != "api" {
 			return launch, nil
 		}
@@ -115,10 +122,6 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 		return launch, nil
 	}
 
-	env, err := projectEnvironment(project)
-	if err != nil {
-		return runtimeLaunch{}, err
-	}
 	config, err := cleanOpenCodeConfig(r.Config)
 	if err != nil {
 		return runtimeLaunch{}, err

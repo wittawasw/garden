@@ -249,8 +249,13 @@ func (w *Web) agentForm(r *http.Request, csrf string) (viewData, error) {
 	if r.Method == http.MethodPost {
 		d.AgentEdit.Name = strings.TrimSpace(r.PostForm.Get("name"))
 		d.AgentEdit.Prompt = strings.TrimSpace(r.PostForm.Get("prompt"))
+		d.AgentEdit.Managed = strings.Join(r.PostForm["managed"], "\n")
 		d.AgentEdit.Skills = r.PostForm.Get("skills")
 		d.AgentEdit.Model = r.PostForm.Get("model")
+	}
+	d.Library, err = w.s.library()
+	if err != nil {
+		return d, err
 	}
 	d.Models, err = w.s.runtimeModels(r.Context(), d.Runtime.agentRuntime)
 	if err != nil {
@@ -305,6 +310,12 @@ func (w *Web) saveAgent(rw http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	p := d.AgentEdit
 	p.Skills, err = normalizeNames(p.Skills, skillName.MatchString)
+	if err == nil {
+		p.Managed, err = normalizeNames(p.Managed, managedName.MatchString)
+	}
+	if err == nil {
+		err = w.s.pinSkills(&p)
+	}
 	switch {
 	case err != nil:
 		d.Error = err.Error()
@@ -353,13 +364,30 @@ func (w *Web) saveProjectEnv(rw http.ResponseWriter, r *http.Request, _ string) 
 		http.Error(rw, err.Error(), 400)
 		return
 	}
-	result, err := w.s.db.Exec("UPDATE projects SET agent_env=? WHERE id=?", names, id)
+	// Older clients submit the entire OpenCode .env selection at once.
+	tx, err := w.s.db.Begin()
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
-	if rows, _ := result.RowsAffected(); rows == 0 {
-		http.NotFound(rw, r)
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRow("SELECT 1 FROM projects WHERE id=?", id).Scan(&exists); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	if _, err = tx.Exec("DELETE FROM project_variables WHERE project_id=? AND scope='opencode' AND secret_file=''", id); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	for _, name := range strings.Fields(names) {
+		if _, err = tx.Exec("INSERT INTO project_variables(project_id,name,scope,secret_file) VALUES(?,?,'opencode','') ON CONFLICT(project_id,name) DO NOTHING", id, name); err != nil {
+			w.fail(rw, err)
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		w.fail(rw, err)
 		return
 	}
 	http.Redirect(rw, r, "/projects/"+strconv.FormatInt(id, 10), 303)

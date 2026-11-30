@@ -30,6 +30,7 @@
   <nav aria-label="Workspace">
    <a href="/" class="nav-link{{if and (eq .Page "dashboard") (not .Project.ID)}} selected{{end}}" {{if and (eq .Page "dashboard") (not .Project.ID)}}aria-current="page"{{end}}><span aria-hidden="true" class="nav-icon">▦</span> Overview</a>
    <a href="/agents" class="nav-link{{if or (eq .Page "agents") (eq .Page "agent-runtime") (eq .Page "agent") (eq .Page "runtime") (eq .Page "runtimes") (eq .Page "new-runtime") (eq .Page "codex-usage")}} selected{{end}}"><span aria-hidden="true" class="nav-icon">◇</span> AI Agents</a>
+   <a href="/skills" class="nav-link{{if eq .Page "skills"}} selected{{end}}">Skills</a>
   </nav>
   <nav class="projects" aria-label="Projects">
    <div class="nav-heading"><span>Projects</span><a class="icon-button" href="/projects/new" aria-label="Add project" title="Add project">+</a></div>
@@ -46,6 +47,8 @@
   <div class="content">
    {{if .QueueHold}}<aside class="callout alert"><span aria-hidden="true" class="signal red"></span> The scheduler is paused pending <a href="/intents/{{.QueueHold}}">run recovery</a>.</aside>{{end}}
    {{if and .CodexHold (ne .Page "codex-usage")}}<aside class="callout alert">Codex jobs are on hold. <a href="/agents/codex/usage">View quota status</a>.</aside>{{end}}
+   {{if eq .Page "skills"}}{{template "skills" .}}{{end}}
+   {{if eq .Page "variables"}}{{template "variables" .}}{{end}}
    {{if eq .Page "dashboard"}}{{template "dashboard" .}}{{end}}
    {{if eq .Page "project"}}{{template "project-form" .}}{{end}}
    {{if eq .Page "new"}}{{template "intent-form" .}}{{end}}
@@ -111,14 +114,7 @@
  {{end}}
 </section>
 {{if .Project.ID}}
-<details class="panel card attempt-panel">
- <summary>OpenCode environment</summary>
- <form class="form settings-form" method="post" action="/projects/{{.Project.ID}}/agent-env">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Variable names<textarea name="agent_env" rows="2" maxlength="4096">{{.Project.AgentEnv}}</textarea><span class="help">Optional. Garden reads these variables from the registered project's .env file. Use AI Agents to store provider credentials.</span></label>
-  <button class="button" type="submit">Save environment</button>
- </form>
-</details>
+<a class="button settings-form" href="/projects/{{.Project.ID}}/variables">Environment variables</a>
 {{end}}
 {{end}}
 

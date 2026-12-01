@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// RegisterMCP exposes the same draft tools used by the assistant to local MCP clients.
+// RegisterMCP exposes the same intent tools used by the assistant to local MCP clients.
 func (w *Web) RegisterMCP(m *http.ServeMux, token string) {
 	if token == "" {
 		return
@@ -67,7 +67,7 @@ func (w *Web) RegisterMCP(m *http.ServeMux, token string) {
 		case "tools/list":
 			reply["result"] = object{"tools": gardenTools}
 		case "tools/call":
-			v, e := w.s.callGardenTool(r.Context(), req.Params.Name, string(req.Params.Arguments))
+			v, e := w.callGardenTool(r.Context(), req.Params.Name, string(req.Params.Arguments))
 			text, _ := json.Marshal(v)
 			if e != nil {
 				text = []byte(e.Error())

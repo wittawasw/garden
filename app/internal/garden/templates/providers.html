@@ -32,7 +32,7 @@
   </label>
   <label>
     Provider
-    <select name="provider" required>
+    <select name="provider" id="agent-provider" required>
       <option value="">Choose a provider</option>
       {{range .Providers}}
         <option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>
@@ -40,9 +40,13 @@
     </select>
   </label>
   <label>
-    Model ID
-    <input name="model" value="{{.AgentEdit.Model}}" required>
+    Model
+    <select name="model" id="provider-model" data-selected="{{.AgentEdit.Model}}" required>
+      <option value="">Choose a provider first</option>
+    </select>
+    <span class="help" id="provider-model-status" aria-live="polite"></span>
   </label>
+  <button type="button" id="provider-model-retry" hidden>Retry loading models</button>
   <label>
     Instructions
     <textarea name="instructions">{{.AgentEdit.Prompt}}</textarea>

@@ -122,6 +122,9 @@
         {{if eq .Page "skills"}}
           {{template "skill-fields" .}}
         {{end}}
+        {{if eq .Page "mcp-new" "mcp-connection-edit"}}
+          {{template "mcp-connection-fields" .}}
+        {{end}}
         {{if eq .Page "mcp-edit"}}
           {{template "mcp-fields" .}}
         {{end}}

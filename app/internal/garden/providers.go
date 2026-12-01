@@ -2,12 +2,16 @@ package garden
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"time"
 )
 
 type providerResource struct {
@@ -24,6 +28,7 @@ func (w *Web) registerProviders(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings/providers/{id}/edit", w.auth(w.providerPage))
 	mux.HandleFunc("POST /settings/providers/{id}", w.auth(w.saveProvider))
 	mux.HandleFunc("GET /agents/new/provider", w.auth(w.providerAgentPage))
+	mux.HandleFunc("GET /settings/providers/{id}/models", w.auth(w.providerModels))
 }
 
 func (w *Web) providersPage(rw http.ResponseWriter, _ *http.Request, csrf string) {
@@ -181,6 +186,9 @@ func (w *Web) providerAgentPage(rw http.ResponseWriter, r *http.Request, csrf st
 		return
 	}
 	d.ProviderID = idValue(r.URL.Query().Get("provider"))
+	if r.URL.Query().Get("provider") == "" && len(d.Providers) == 1 {
+		d.ProviderID = d.Providers[0].ID
+	}
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
 		d.AgentEdit.Name = r.PostForm.Get("name")
@@ -191,4 +199,67 @@ func (w *Web) providerAgentPage(rw http.ResponseWriter, r *http.Request, csrf st
 		status = http.StatusBadRequest
 	}
 	w.render(rw, status, d)
+}
+
+func (w *Web) providerModels(rw http.ResponseWriter, r *http.Request, _ string) {
+	var endpoint, keyFile string
+	err := w.s.db.QueryRowContext(r.Context(), "SELECT endpoint,key_file FROM ai_providers WHERE id=?", idValue(r.PathValue("id"))).
+		Scan(&endpoint, &keyFile)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(rw, r)
+		return
+	}
+	if err != nil {
+		http.Error(rw, "Could not load provider settings.", http.StatusInternalServerError)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, strings.TrimRight(endpoint, "/")+"/models", nil)
+	if err != nil {
+		http.Error(rw, "Invalid provider endpoint.", http.StatusBadGateway)
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	if keyFile != "" {
+		key, err := os.ReadFile(keyFile)
+		if err != nil {
+			http.Error(rw, "Could not read the provider API key.", http.StatusInternalServerError)
+			return
+		}
+		if token := strings.TrimSpace(string(key)); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+	}
+	client := http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		http.Error(rw, "Could not reach the provider.", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		http.Error(rw, "The provider rejected the model list request.", http.StatusBadGateway)
+		return
+	}
+	var catalog struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&catalog); err != nil || catalog.Data == nil {
+		http.Error(rw, "The provider returned an invalid model list.", http.StatusBadGateway)
+		return
+	}
+	models := make([]string, 0, len(catalog.Data))
+	for _, model := range catalog.Data {
+		if id := strings.TrimSpace(model.ID); id != "" {
+			models = append(models, id)
+		}
+	}
+	slices.Sort(models)
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(rw).Encode(slices.Compact(models))
 }

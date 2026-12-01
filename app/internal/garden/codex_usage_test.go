@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -22,7 +23,7 @@ func TestCodexQuotaPreflightAndResume(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Unix()
 	writeQuota := func(used int) {
 		t.Helper()
-		body := fmt.Sprintf(`{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%d,"windowDurationMins":300,"resetsAt":%d},"secondary":{"usedPercent":69,"windowDurationMins":10080}}}}`, used, reset)
+		body := fmt.Sprintf(`{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%d,"windowDurationMins":300,"resetsAt":%d},"secondary":{"usedPercent":69,"windowDurationMins":10080}},"rateLimitResetCredits":{"availableCount":3,"credits":[{"id":"selected-reset","title":"Full reset","expiresAt":%d},{"title":null,"expiresAt":null}]}}}`, used, reset, reset+86400)
 		if err := os.WriteFile(quotaFile, []byte(body+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -34,6 +35,7 @@ if [ "$1" = app-server ]; then
     case "$line" in
       *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
       *'"method":"account/rateLimits/read"'*) cat %q ;;
+      *'"method":"account/rateLimitResetCredit/consume"'*'"creditId":"selected-reset"'*'"idempotencyKey":'*) echo '{"id":2,"result":{"outcome":"reset"}}' ;;
     esac
   done
 else
@@ -102,7 +104,7 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux, cookie, _ := loginTest(t, web)
+	mux, cookie, csrf := loginTest(t, web)
 	req := httptest.NewRequest("GET", "/agents/codex/usage", nil)
 	req.AddCookie(cookie)
 	res := httptest.NewRecorder()
@@ -110,8 +112,22 @@ fi
 	if res.Code != 200 || !strings.Contains(res.Body.String(), `aria-label="5-hour window remaining" value="51"`) ||
 		!strings.Contains(res.Body.String(), `aria-label="Weekly window remaining" value="31"`) ||
 		!strings.Contains(res.Body.String(), "51% remaining") || !strings.Contains(res.Body.String(), "31% remaining") ||
+		!strings.Contains(res.Body.String(), "Banked resets remaining <strong>3</strong>") ||
+		!strings.Contains(html.UnescapeString(res.Body.String()), "Full reset · Expires "+time.Unix(reset+86400, 0).Format("Jan 2, 2006 · 15:04 MST")) ||
+		!strings.Contains(res.Body.String(), "Banked reset · Expiration unavailable") ||
+		!strings.Contains(res.Body.String(), `name="credit_id" value="selected-reset"`) ||
+		!strings.Contains(res.Body.String(), "Codex did not provide details for every available reset.") ||
 		!strings.Contains(res.Body.String(), "25 tokens") || strings.Contains(res.Body.String(), "jobs are on hold") {
 		t.Fatalf("usage page HTTP %d: %s", res.Code, res.Body.String())
+	}
+	fields := url.Values{"csrf": {csrf}, "credit_id": {"selected-reset"}, "attempt": {strings.Repeat("a", 32)}}
+	req = httptest.NewRequest("POST", "/agents/codex/usage/redeem", strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	res = httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != 303 || res.Header().Get("Location") != "/agents/codex/usage?redemption=reset" {
+		t.Fatalf("redeem reset HTTP %d, location %q: %s", res.Code, res.Header().Get("Location"), res.Body.String())
 	}
 }
 

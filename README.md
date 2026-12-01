@@ -47,8 +47,8 @@ Run `make test` for the local suite.
 
 Open **Settings → Assistant**. Use **Manage providers** to add an OpenAI-compatible API base URL and optional API key. Select the provider, enter its model ID, and edit the system prompt. Check **Enable assistant**, save, and select **Open assistant**. The endpoint must support streaming Chat Completions and function calls.
 
-Ask “Draft an intent to add an undo button after deleting a note in Project A.” The assistant can list registered project names and IDs and create a draft. Follow the returned link to choose an execution agent, enter an acceptance command, and queue it. Conversation context lasts until the page is reloaded.
+Ask “Draft an intent to add an undo button after deleting a note in Project A.” Reopen a saved chat to continue. Search intents by keywords, project or status, inspect their settings and attempts, edit eligible intents, or ask the assistant to queue one. Drafts need an execution agent and an acceptance command before queuing.
 
 Settings → MCP lists Internal MCP and its tools. Enabling the assistant enables Internal MCP. Disable the assistant before disabling Internal MCP.
 
-The same tools and instructions are available to local MCP clients. Set GARDEN_MCP_TOKEN to a private random token before starting Garden to enable POST /mcp on its loopback port. Configure a Streamable HTTP client with that endpoint and an Authorization bearer token. The token grants project discovery and draft creation across the workspace.
+The same tools and instructions are available to local MCP clients. Set GARDEN_MCP_TOKEN to a private random token before starting Garden to enable POST /mcp on its loopback port. Configure a Streamable HTTP client with that endpoint and an Authorization bearer token. The token grants access to project and agent discovery, intent search and details, draft creation, intent editing and queuing across the workspace.

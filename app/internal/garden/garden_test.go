@@ -309,6 +309,9 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	codexForm := url.Values{
 		"csrf": {csrf}, "binary": {fakeCLI(t, "exit 0")}, "auth_mode": {"api"},
 	}.Encode()
+	mcpForm := func(name, endpoint string) string {
+		return url.Values{"csrf": {csrf}, "name": {name}, "endpoint": {endpoint}}.Encode()
+	}
 	for _, test := range []struct {
 		method, path, body string
 		signedIn           bool
@@ -328,6 +331,21 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		{"GET", "/settings/providers/1", "", true, 200, "Renamed Provider"},
 		{"GET", "/settings/providers", "", true, 200, "https://provider.example/v2"},
 		{"GET", "/settings/mcp", "", true, 200, "Internal MCP"},
+		{"GET", "/settings/mcp", "", true, 200, `href="/settings/mcp/new">Add MCP Connection</a>`},
+		{"GET", "/settings/mcp/new", "", true, 200, `name="endpoint"`},
+		{"POST", "/settings/mcp/new", "", true, 403, "Invalid form token"},
+		{"POST", "/settings/mcp/new", mcpForm("drop", "http://drop.example/mcp"), true, 400, "Enter an HTTPS MCP endpoint"},
+		{"POST", "/settings/mcp/new", mcpForm("drop", "https://drop.example/mcp"), true, 303, "/settings/mcp/connections/drop"},
+		{"POST", "/settings/mcp/new", mcpForm("drop", "https://other.example/mcp"), true, 409, "already exists"},
+		{"GET", "/settings/mcp/connections/drop", "", true, 200, "https://drop.example/mcp"},
+		{"POST", "/settings/mcp/connections/drop", url.Values{"csrf": {csrf}, "action": {"disable"}, "token": {"bad token"}}.Encode(), true, 400, "Enter a valid bearer token."},
+		{"POST", "/settings/mcp/connections/drop", url.Values{"csrf": {csrf}, "action": {"disable"}, "token": {"mcp-test-secret"}}.Encode(), true, 303, "/settings/mcp/connections/drop"},
+		{"GET", "/settings/mcp/connections/drop", "", true, 200, "Disabled"},
+		{"GET", "/settings/mcp/connections/drop/edit", "", true, 200, "Leave blank to keep the existing token."},
+		{"POST", "/settings/mcp/connections/drop", url.Values{"csrf": {csrf}, "action": {"enable"}}.Encode(), true, 303, "/settings/mcp/connections/drop"},
+		{"GET", "/settings/mcp/connections/drop", "", true, 200, "Enabled"},
+		{"GET", "/settings/mcp/connections/drop/edit", "", true, 200, "Leave blank to keep the existing token."},
+		{"GET", "/settings/mcp", "", true, 200, "https://drop.example/mcp"},
 		{"GET", "/settings/mcp/internal", "", true, 200, "list_projects"},
 		{"GET", "/settings/mcp/internal/edit", "", true, 200, `name="action"`},
 		{"GET", "/skills", "", true, 200, "No skills yet."},
@@ -428,7 +446,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 			if view != "" && (!strings.Contains(markupContent, `data-resource-view="`+view+`"`) || !strings.Contains(markupContent, markup)) {
 				t.Fatalf("wrong shared resource layout on %s", test.path)
 			}
-			if strings.Contains(content, "test-provider-secret") || strings.Contains(content, "provider-key-") {
+			if strings.Contains(content, "mcp-test-secret") || strings.Contains(content, "test-provider-secret") || strings.Contains(content, "provider-key-") {
 				t.Fatalf("provider key exposed on %s", test.path)
 			}
 		}

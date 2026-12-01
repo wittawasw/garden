@@ -13,20 +13,20 @@
         <label class="checkbox"><input type="checkbox" name="enabled" {{if .AssistantEnabled}}checked{{end}}> Enable assistant</label>
         <div class="form-field">
           <label>
-            Provider
-            <select name="provider">
-              <option value="">Choose a provider</option>
-              {{range .Providers}}
-                <option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>
+            Agent
+            <select name="agent">
+              <option value="">Choose a provider agent</option>
+              {{range .AssistantAgentGroups}}
+                <optgroup label="{{.Name}}">
+                  {{range .Agents}}
+                    <option value="{{.ID}}" {{if eq .ID $.AssistantAgentID}}selected{{end}}>{{.Name}}</option>
+                  {{end}}
+                </optgroup>
               {{end}}
             </select>
           </label>
           <a class="small-link" href="/settings/providers">Manage providers</a>
         </div>
-        <label>
-          Model ID
-          <input name="model" value="{{.AssistantModel}}">
-        </label>
         <label>
           System prompt
           <textarea name="prompt" rows="8">{{.AssistantPrompt}}</textarea>
@@ -39,15 +39,27 @@
       <h1>Garden Assistant</h1>
     </header>
     {{if .AssistantEnabled}}
+      <div class="assistant-layout">
+      <nav class="chat-history panel" aria-label="Chat sessions">
+        <h2>Chats</h2>
+        <a class="button" href="/assistant">New chat</a>
+        <ul id="assistant-chats">{{range .Chats}}<li><a href="/assistant?chat={{.ID}}" {{if eq .ID $.ChatID}}aria-current="page"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+      </nav>
+      <div class="chat-main">
+      <section id="assistant-replies" aria-live="polite">{{range .Turns}}
+        <strong>You</strong><p>{{.Question}}</p>
+        <strong>Assistant</strong><p>{{.Answer}}{{if .DraftURL}} Draft created. <a href="{{.DraftURL}}">{{.DraftTitle}}</a>{{end}}{{if .Failure}} {{.Failure}}{{end}}</p>
+      {{else}}<p class="chat-empty">Start a conversation about your intents.</p>{{end}}</section>
       <form class="form panel card" id="assistant-chat" method="post" action="/assistant/chat">
+        <input type="hidden" name="chat" value="{{if .ChatID}}{{.ChatID}}{{end}}">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label>
-          Request
-          <textarea name="message" required maxlength="12000" placeholder="Draft an intent for Project A"></textarea>
+          Message
+          <textarea rows="2" name="message" required maxlength="12000" placeholder="Ask about an intent or request a change"></textarea>
         </label>
-        <button class="button primary">Send</button>
+        <div class="chat-actions"><span role="status" id="chat-status"></span><button class="button primary">Send</button></div>
       </form>
-      <section id="assistant-replies" aria-live="polite"></section>
+      </div></div>
     {{else}}
       <a href="/settings/assistant">Enable Assistant in Settings</a>
     {{end}}

@@ -79,9 +79,19 @@ func (b codexQuotaBucket) Windows() []*codexQuotaWindow {
 	return windows
 }
 
+type codexBankedReset struct {
+	ID        string
+	Title     string
+	ExpiresAt int64
+}
+
 type codexQuotaResponse struct {
-	RateLimits          codexQuotaBucket
-	RateLimitsByLimitID map[string]codexQuotaBucket
+	RateLimits            codexQuotaBucket
+	RateLimitsByLimitID   map[string]codexQuotaBucket
+	RateLimitResetCredits *struct {
+		AvailableCount *int
+		Credits        []codexBankedReset
+	}
 }
 
 func (q codexQuotaResponse) buckets() []codexQuotaBucket {
@@ -162,7 +172,7 @@ func readCodexQuota(parent context.Context, launch runtimeLaunch) (codexQuotaRes
 	if err := rpc.call("account/rateLimits/read", nil, &quota); err != nil {
 		return quota, err
 	}
-	if len(quota.buckets()) == 0 {
+	if len(quota.buckets()) == 0 && (quota.RateLimitResetCredits == nil || quota.RateLimitResetCredits.AvailableCount == nil) {
 		return quota, errors.New("Codex returned no quota data")
 	}
 	return quota, nil

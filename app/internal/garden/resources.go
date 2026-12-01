@@ -124,14 +124,24 @@ func (d viewData) resourcePage() resourcePage {
 			p.Back = resourceLink{url, "Skill details"}
 		}
 		return p
-	case "mcp-list", "mcp-detail", "mcp-edit":
-		status := "Disabled"
-		if d.MCPEnabled {
-			status = "Enabled"
+	case "mcp-new":
+		return resourcePage{View: "new", Title: "Add MCP Connection", Back: resourceLink{"/settings/mcp", "MCP"}, Action: "/settings/mcp/new", Submit: "Add connection"}
+	case "mcp-connection", "mcp-connection-edit":
+		c := d.MCPConnection
+		url := "/settings/mcp/connections/" + c.Name
+		if d.Page == "mcp-connection-edit" {
+			return resourcePage{View: "edit", Title: "Edit " + c.Name, Back: resourceLink{url, "MCP connection"}, Action: url, Submit: "Save settings"}
 		}
+		return resourcePage{View: "details", Title: c.Name, Status: mcpStatus(c.Enabled), Back: resourceLink{"/settings/mcp", "MCP"}, Primary: resourceLink{url + "/edit", "Edit"}, Facts: []resourceFact{{"Endpoint", c.Endpoint}}}
+	case "mcp-list", "mcp-detail", "mcp-edit":
+		status := mcpStatus(d.MCPEnabled)
 		const url = "/settings/mcp/internal"
 		if d.Page == "mcp-list" {
-			return resourcePage{View: "list", Title: "MCP", Rows: []resourceRow{{"Internal MCP", url, "Garden tools", status}}}
+			p := resourcePage{View: "list", Title: "MCP", Primary: resourceLink{"/settings/mcp/new", "Add MCP Connection"}, Rows: []resourceRow{{"Internal MCP", url, "Garden tools", status}}}
+			for _, c := range d.MCPConnections {
+				p.Rows = append(p.Rows, resourceRow{c.Name, "/settings/mcp/connections/" + c.Name, c.Endpoint, mcpStatus(c.Enabled)})
+			}
+			return p
 		}
 		if d.Page == "mcp-edit" {
 			return resourcePage{View: "edit", Title: "Edit Internal MCP", Back: resourceLink{url, "MCP details"}, Action: url, Submit: "Save settings"}
@@ -143,6 +153,13 @@ func (d viewData) resourcePage() resourcePage {
 		return p
 	}
 	return resourcePage{}
+}
+
+func mcpStatus(enabled bool) string {
+	if enabled {
+		return "Enabled"
+	}
+	return "Disabled"
 }
 
 func agentURL(id int64) string         { return "/agents/" + strconv.FormatInt(id, 10) }

@@ -16,3 +16,29 @@
     <p class="help"><a href="/settings/assistant">Disable Garden Assistant</a> before disabling Internal MCP.</p>
   {{end}}
 {{end}}
+
+{{define "mcp-connection-fields"}}
+  {{if eq .Page "mcp-new"}}
+    <label>Name
+      <input type="text" name="name" required maxlength="64">
+    </label>
+    <label>MCP endpoint
+      <input type="url" name="endpoint" required maxlength="2048">
+    </label>
+  {{else}}
+    <label>Status
+      <select name="action">
+        <option value="enable" {{if .MCPConnection.Enabled}}selected{{end}}>Enabled</option>
+        <option value="disable" {{if not .MCPConnection.Enabled}}selected{{end}}>Disabled</option>
+      </select>
+    </label>
+  {{end}}
+  <label>Bearer token
+    <input type="password" name="token" maxlength="4096" autocomplete="new-password">
+    {{if .MCPConnection.HasToken}}
+      <span class="help">Leave blank to keep the existing token.</span>
+    {{else}}
+      <span class="help">Optional. Enter a token if the MCP server requires authentication.</span>
+    {{end}}
+  </label>
+{{end}}

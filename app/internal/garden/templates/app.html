@@ -393,9 +393,11 @@
               {{end}}
             </select>
           </label>
+        {{end}}
+        {{if or (not $i.Agent) (not $i.Check)}}
           <label>
             Acceptance command
-            <input name="check" maxlength="3000">
+            <input name="check" maxlength="3000" value="{{$i.Check}}">
           </label>
         {{end}}
         <button class="button primary" name="action" value="start">Queue intent</button>

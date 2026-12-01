@@ -100,9 +100,71 @@ if (output) {
   window.setTimeout(follow, 500);
 }
 
+
+const agentProvider = document.querySelector('#agent-provider');
+if (agentProvider) {
+  const model = document.querySelector('#provider-model');
+  const status = document.querySelector('#provider-model-status');
+  const retry = document.querySelector('#provider-model-retry');
+  const submit = agentProvider.form.querySelector('button[type="submit"]');
+  const initialProvider = agentProvider.value;
+  const initialModel = model.dataset.selected;
+  let request;
+
+  const loadModels = async () => {
+    request?.abort();
+    const provider = agentProvider.value;
+    submit.disabled = true;
+    retry.hidden = true;
+    status.textContent = '';
+    model.replaceChildren(new Option(provider ? 'Loading models…' : 'Choose a provider first', ''));
+    if (!provider) return;
+
+    const controller = new AbortController();
+    request = controller;
+    try {
+      const response = await fetch('/settings/providers/' + encodeURIComponent(provider) + '/models', {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (response.redirected) throw new Error('Your session expired. Reload the page.');
+      if (!response.ok) throw new Error((await response.text()).trim());
+      const models = await response.json();
+      if (controller.signal.aborted) return;
+
+      model.replaceChildren(new Option('Select a model', ''));
+      for (const id of models) model.add(new Option(id, id));
+      if (provider === initialProvider && models.includes(initialModel)) model.value = initialModel;
+      submit.disabled = models.length === 0;
+      if (models.length === 0) {
+        status.textContent = 'The provider returned no models.';
+        retry.hidden = false;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      model.replaceChildren(new Option('Models unavailable', ''));
+      status.textContent = error.message || 'Could not load models.';
+      retry.hidden = false;
+    }
+  };
+
+  agentProvider.addEventListener('change', loadModels);
+  retry.addEventListener('click', loadModels);
+  loadModels();
+}
+
 const assistantChat = document.querySelector('#assistant-chat');
 if (assistantChat) {
-  const history = [];
+  const replies = document.querySelector('#assistant-replies');
+  const status = document.querySelector('#chat-status');
+  const scrollToLatest = () => { replies.scrollTop = replies.scrollHeight; };
+  scrollToLatest();
+  assistantChat.elements.message.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      assistantChat.requestSubmit();
+    }
+  });
   assistantChat.addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = assistantChat.querySelector('button');
@@ -110,16 +172,38 @@ if (assistantChat) {
     button.disabled = true;
     const form = new URLSearchParams(new FormData(assistantChat));
     const message = form.get('message');
-    form.set('history', JSON.stringify(history.slice(-12)));
-    const replies = document.querySelector('#assistant-replies');
+    replies.querySelector('.chat-empty')?.remove();
+    status.textContent = 'Waiting for Assistant…';
     const question = document.createElement('p');
     question.textContent = message;
     const answer = document.createElement('p');
-    replies.append(question, answer);
+    const userLabel = document.createElement('strong');
+    userLabel.textContent = 'You';
+    const assistantLabel = document.createElement('strong');
+    assistantLabel.textContent = 'Assistant';
+    replies.append(userLabel, question, assistantLabel, answer);
+    scrollToLatest();
     const display = (line) => {
       const update = JSON.parse(line);
+      if (update.chat && !assistantChat.elements.chat.value) {
+        const url = '/assistant?chat=' + update.chat;
+        assistantChat.elements.chat.value = update.chat;
+        window.history.replaceState(null, '', url);
+        const link = document.createElement('a');
+        link.href = url;
+        link.textContent = Array.from(message.trim()).slice(0, 80).join('');
+        link.setAttribute('aria-current', 'page');
+        const item = document.createElement('li');
+        item.append(link);
+        document.querySelector('#assistant-chats').prepend(item);
+      }
       if (update.error) throw new Error(update.error);
-      if (update.text) answer.append(document.createTextNode(update.text));
+      if (update.text) {
+        const atBottom = replies.scrollHeight - replies.scrollTop - replies.clientHeight < 32;
+        status.textContent = 'Replying…';
+        answer.append(document.createTextNode(update.text));
+        if (atBottom) scrollToLatest();
+      }
       if (update.draft) {
         const link = document.createElement('a');
         link.href = update.draft.url;
@@ -130,6 +214,7 @@ if (assistantChat) {
     try {
       const response = await fetch(assistantChat.action, {method: 'POST', body: form});
       if (!response.ok || !response.headers.get('Content-Type')?.includes('ndjson')) {
+        if (response.status === 409) throw new Error('A reply is already in progress.');
         throw new Error('Request failed. Check your session and assistant settings.');
       }
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -142,11 +227,11 @@ if (assistantChat) {
         for (const line of lines) if (line) display(line);
       }
       if (pending) display(pending);
-      history.push({role: 'user', content: message}, {role: 'assistant', content: answer.textContent});
-      assistantChat.elements.message.value = '';
+      if (assistantChat.elements.message.value === message) assistantChat.elements.message.value = '';
     } catch (error) {
       answer.append(document.createTextNode(' ' + error.message));
     } finally {
+      status.textContent = '';
       button.disabled = false;
     }
   });

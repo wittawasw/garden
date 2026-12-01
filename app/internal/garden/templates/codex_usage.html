@@ -4,6 +4,9 @@
     <h1>Codex Usage</h1>
     <a class="button" href="/agents/codex/usage">Refresh</a>
   </header>
+  {{with .CodexUsage.RedemptionNotice}}
+    <p class="callout" role="status">{{.}}</p>
+  {{end}}
   {{with .CodexHold}}
     <div class="callout alert" role="status">
       {{if .RetryAt}}
@@ -23,6 +26,30 @@
     </header>
     {{with .CodexUsage.QuotaNotice}}
       <p class="card muted">{{.}}</p>
+    {{else}}
+      <div class="card">
+        <p>Banked resets remaining {{with .CodexUsage.BankedResets}}<strong>{{.}}</strong>{{else}}<span class="muted">Unavailable</span>{{end}}</p>
+        {{if .CodexUsage.BankedResetDetails}}
+          <ul>
+            {{range .CodexUsage.BankedResetDetails}}
+              <li>
+                {{or .Title "Banked reset"}} · {{if .ExpiresAt}}Expires {{time .ExpiresAt}}{{else}}Expiration unavailable{{end}}
+                {{if .ID}}
+                  <form method="post" action="/agents/codex/usage/redeem">
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <input type="hidden" name="credit_id" value="{{.ID}}">
+                    <input type="hidden" name="attempt" value="{{$.CodexUsage.RedemptionNonce}}">
+                    <button class="button" type="submit">Redeem reset</button>
+                  </form>
+                {{end}}
+              </li>
+            {{end}}
+          </ul>
+        {{end}}
+        {{if .CodexUsage.BankedResetDetailsIncomplete}}
+          <p class="muted">Codex did not provide details for every available reset.</p>
+        {{end}}
+      </div>
     {{end}}
     {{range .CodexUsage.Buckets}}
       <div class="card quota-bucket">

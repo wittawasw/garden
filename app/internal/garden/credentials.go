@@ -80,7 +80,8 @@ func (s *Store) credentialsDir(kind string) string {
 
 func (s *Store) credential(kind, provider string) (runtimeCredential, error) {
 	var c runtimeCredential
-	if runtimeLabel(kind) == "" || !skillName.MatchString(provider) {
+	if (kind != "mcp" && (runtimeLabel(kind) == "" || !skillName.MatchString(provider))) ||
+		(kind == "mcp" && !mcpConnectionName.MatchString(provider)) {
 		return c, errors.New("Invalid credential provider.")
 	}
 	data, err := os.ReadFile(filepath.Join(s.credentialsDir(kind), provider+".json"))

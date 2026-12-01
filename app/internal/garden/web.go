@@ -72,12 +72,13 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 }).ParseFS(assets, "templates/*.html"))
 
 type Web struct {
-	s          *Store
-	scheduler  *Scheduler
-	username   string
-	password   []byte
-	picker     sync.Mutex
-	codexLogin codexLogin
+	s           *Store
+	scheduler   *Scheduler
+	username    string
+	password    []byte
+	activeChats sync.Map
+	picker      sync.Mutex
+	codexLogin  codexLogin
 }
 
 func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, error) {
@@ -92,13 +93,20 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
+	Chats                                     []assistantOption
+	ChatID                                    int64
+	Turns                                     []assistantTurn
 	Resource                                  resourcePage
 	Provider                                  providerResource
 	ProviderResources                         []providerResource
 	ProviderID                                int64
-	AssistantPrompt, AssistantModel           string
+	AssistantPrompt                           string
+	AssistantAgentID                          int64
+	AssistantAgentGroups                      []assistantAgentGroup
 	MCPEnabled, AssistantEnabled              bool
 	MCPTools                                  []gardenTool
+	MCPConnections                            []mcpConnection
+	MCPConnection                             mcpConnection
 	SkillView, SkillSource                    string
 	Providers                                 []assistantOption
 	Library                                   []librarySkill
@@ -141,7 +149,7 @@ func (d viewData) SettingsSection() string {
 		return "Providers"
 	case "skills":
 		return "Skills"
-	case "mcp-list", "mcp-detail", "mcp-edit":
+	case "mcp-list", "mcp-detail", "mcp-edit", "mcp-new", "mcp-connection", "mcp-connection-edit":
 		return "MCP"
 	}
 	return ""
@@ -166,7 +174,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /intents/{id}/live", w.auth(w.live))
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
-	for _, route := range []string{"GET /settings", "GET /settings/mcp", "GET /settings/mcp/internal", "GET /settings/mcp/internal/edit", "POST /settings/mcp/internal"} {
+	for _, route := range []string{"GET /settings", "GET /settings/mcp", "GET /settings/mcp/new", "POST /settings/mcp/new", "GET /settings/mcp/connections/{name}", "GET /settings/mcp/connections/{name}/edit", "POST /settings/mcp/connections/{name}", "GET /settings/mcp/internal", "GET /settings/mcp/internal/edit", "POST /settings/mcp/internal"} {
 		mux.HandleFunc(route, w.auth(w.settingsPage))
 	}
 	w.registerAssistant(mux)
@@ -190,6 +198,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /runtimes/custom/{id}", w.auth(w.createRuntime))
 	mux.HandleFunc("POST /runtimes", w.auth(w.createRuntime))
 	mux.HandleFunc("GET /agents/codex/usage", w.auth(w.codexUsagePage))
+	mux.HandleFunc("POST /agents/codex/usage/redeem", w.auth(w.redeemCodexReset))
 	mux.HandleFunc("POST /agents/codex/usage/release", w.auth(w.releaseCodexQuota))
 }
 
@@ -582,13 +591,13 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 	budget := i.Budget
 	switch r.PostForm.Get("action") {
 	case "start":
-		switch i.Status {
-		case "draft", "paused", "blocked":
-			state = "queued"
-			if i.Attempts >= budget {
-				budget = i.Attempts + 4
-			}
+		err := w.queueIntent(r.Context(), i, idValue(r.PostForm.Get("agent")), strings.TrimSpace(r.PostForm.Get("check")))
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusConflict)
+			return
 		}
+		http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
+		return
 	case "pause":
 		switch i.Status {
 		case "queued":
@@ -625,37 +634,6 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 	if state == "" {
 		http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 		return
-	}
-	if state == "queued" && i.Agent == "" {
-		p, e := w.s.profile(idValue(r.PostForm.Get("agent")))
-		check := strings.TrimSpace(r.PostForm.Get("check"))
-		if e != nil || p.Archived || check == "" || len(check) > 3000 {
-			http.Error(rw, "Choose an execution agent and enter an acceptance command.", 400)
-			return
-		}
-		i.Profile, i.Agent, i.Check = p, p.Runtime, check
-	}
-	if state == "queued" && i.Status == "draft" && i.Profile.ID != 0 {
-		p, err := w.s.profile(i.Profile.ID)
-		if errors.Is(err, sql.ErrNoRows) || p.Archived {
-			http.Error(rw, "Restore this agent before queuing the draft.", http.StatusConflict)
-			return
-		}
-		if err != nil {
-			w.fail(rw, err)
-			return
-		}
-		if err = w.s.pinSkills(&p); err != nil {
-			http.Error(rw, err.Error(), 409)
-			return
-		}
-		i.Profile = p
-	}
-	if state == "queued" {
-		if err = w.s.queueRequirements(i); err != nil {
-			http.Error(rw, err.Error(), 409)
-			return
-		}
 	}
 	profile := ""
 	if i.Profile.ID != 0 {

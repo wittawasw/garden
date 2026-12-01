@@ -1,13 +1,18 @@
 {{define "settings"}}
-<header class="page-header"><h1>General</h1></header>
+  <header class="page-header">
+    <h1>General</h1>
+  </header>
 {{end}}
 
 {{define "mcp-fields"}}
-<label>Status
- <select name="action">
-  <option value="enable" {{if .MCPEnabled}}selected{{end}}>Enabled</option>
-  <option value="disable" {{if not .MCPEnabled}}selected{{end}} {{if .AssistantEnabled}}disabled{{end}}>Disabled</option>
- </select>
-</label>
-{{if .AssistantEnabled}}<p class="help"><a href="/settings/assistant">Disable Garden Assistant</a> before disabling Internal MCP.</p>{{end}}
+  <label>
+    Status
+    <select name="action">
+      <option value="enable" {{if .MCPEnabled}}selected{{end}}>Enabled</option>
+      <option value="disable" {{if not .MCPEnabled}}selected{{end}} {{if .AssistantEnabled}}disabled{{end}}>Disabled</option>
+    </select>
+  </label>
+  {{if .AssistantEnabled}}
+    <p class="help"><a href="/settings/assistant">Disable Garden Assistant</a> before disabling Internal MCP.</p>
+  {{end}}
 {{end}}

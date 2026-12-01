@@ -1,27 +1,55 @@
 {{define "assistant"}}
-{{template "error" .Error}}
-{{if eq .Page "assistant-settings"}}
-<header class="page-header"><h1>Assistant</h1>{{if .AssistantEnabled}}<a class="button" href="/assistant">Open assistant</a>{{end}}</header>
-<section class="panel form-panel">
-<form class="form" method="post" action="/settings/assistant">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<label class="checkbox"><input type="checkbox" name="enabled" {{if .AssistantEnabled}}checked{{end}}> Enable assistant</label>
-<div class="form-field">
- <label>Provider<select name="provider"><option value="">Choose a provider</option>{{range .Providers}}<option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
- <a class="small-link" href="/settings/providers">Manage providers</a>
-</div>
-<label>Model ID<input name="model" value="{{.AssistantModel}}"></label>
-<label>System prompt<textarea name="prompt" rows="8">{{.AssistantPrompt}}</textarea></label>
-<button class="button primary">Save settings</button>
-</form></section>
-{{else if eq .Page "assistant"}}
-<header class="page-header"><h1>Garden Assistant</h1></header>
-{{if .AssistantEnabled}}
-<form class="form panel card" id="assistant-chat" method="post" action="/assistant/chat">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<label>Request<textarea name="message" required maxlength="12000" placeholder="Draft an intent for Project A"></textarea></label>
-<button class="button primary">Send</button>
-</form><section id="assistant-replies" aria-live="polite"></section>
-{{else}}<a href="/settings/assistant">Enable Assistant in Settings</a>{{end}}
-{{end}}
+  {{template "error" .Error}}
+  {{if eq .Page "assistant-settings"}}
+    <header class="page-header">
+      <h1>Assistant</h1>
+      {{if .AssistantEnabled}}
+        <a class="button" href="/assistant">Open assistant</a>
+      {{end}}
+    </header>
+    <section class="panel form-panel">
+      <form class="form" method="post" action="/settings/assistant">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label class="checkbox"><input type="checkbox" name="enabled" {{if .AssistantEnabled}}checked{{end}}> Enable assistant</label>
+        <div class="form-field">
+          <label>
+            Provider
+            <select name="provider">
+              <option value="">Choose a provider</option>
+              {{range .Providers}}
+                <option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </select>
+          </label>
+          <a class="small-link" href="/settings/providers">Manage providers</a>
+        </div>
+        <label>
+          Model ID
+          <input name="model" value="{{.AssistantModel}}">
+        </label>
+        <label>
+          System prompt
+          <textarea name="prompt" rows="8">{{.AssistantPrompt}}</textarea>
+        </label>
+        <button class="button primary">Save settings</button>
+      </form>
+    </section>
+  {{else if eq .Page "assistant"}}
+    <header class="page-header">
+      <h1>Garden Assistant</h1>
+    </header>
+    {{if .AssistantEnabled}}
+      <form class="form panel card" id="assistant-chat" method="post" action="/assistant/chat">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>
+          Request
+          <textarea name="message" required maxlength="12000" placeholder="Draft an intent for Project A"></textarea>
+        </label>
+        <button class="button primary">Send</button>
+      </form>
+      <section id="assistant-replies" aria-live="polite"></section>
+    {{else}}
+      <a href="/settings/assistant">Enable Assistant in Settings</a>
+    {{end}}
+  {{end}}
 {{end}}

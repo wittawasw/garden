@@ -395,6 +395,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 			}
 		}
 		if test.method == "GET" && test.signedIn {
+			markupContent := strings.Join(strings.Fields(content), " ")
 			var activeResource string
 			switch test.path {
 			case "/settings/providers", "/settings/providers/new", "/settings/providers/1", "/settings/providers/1/edit":
@@ -408,11 +409,11 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 			case "/runtimes", "/runtimes/new", "/agents/runtime", "/runtimes/codex", "/agents/runtimes/codex", "/runtimes/custom/1", "/runtimes/custom/1/edit":
 				activeResource = "/runtimes"
 			}
-			if activeResource != "" && !strings.Contains(content, `href="`+activeResource+`" class="nav-link selected" aria-current="page"`) {
+			if activeResource != "" && !strings.Contains(markupContent, `href="`+activeResource+`" class="nav-link selected" aria-current="page"`) {
 				t.Fatalf("wrong Resources menu selection on %s", test.path)
 			}
-		}
-		if test.method == "GET" && test.signedIn {
+
+			markupContent = strings.ReplaceAll(markupContent, "> <", "><")
 			var view, markup string
 			switch test.path {
 			case "/agents", "/runtimes", "/settings/providers", "/skills", "/settings/mcp":
@@ -424,7 +425,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 			case "/runtimes/custom/1/edit", "/settings/providers/1/edit", "/skills/example/edit", "/settings/mcp/internal/edit":
 				view, markup = "edit", `class="form resource-form"`
 			}
-			if view != "" && (!strings.Contains(content, `data-resource-view="`+view+`"`) || !strings.Contains(content, markup)) {
+			if view != "" && (!strings.Contains(markupContent, `data-resource-view="`+view+`"`) || !strings.Contains(markupContent, markup)) {
 				t.Fatalf("wrong shared resource layout on %s", test.path)
 			}
 			if strings.Contains(content, "test-provider-secret") || strings.Contains(content, "provider-key-") {

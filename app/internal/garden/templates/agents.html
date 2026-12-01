@@ -1,85 +1,158 @@
 {{define "agent-runtime-options"}}
- {{if .Runtimes}}
- <h2>Choose a runtime</h2>
- <div class="actions settings-form">
-  {{range .Runtimes}}<a class="button" href="/agents/new?runtime={{.Kind}}">{{.Label}}</a>{{end}}
- </div>
- {{else}}
- <p>Register a runtime to create an agent.</p>
- <a class="button primary settings-form" href="/runtimes">Go to Runtimes</a>
- {{end}}
- <p class="settings-form"><a class="small-link" href="/agents/new/provider">Add provider-backed agent</a></p>
+  {{if .Runtimes}}
+    <h2>Choose a runtime</h2>
+    <div class="actions settings-form">
+      {{range .Runtimes}}
+        <a class="button" href="/agents/new?runtime={{.Kind}}">{{.Label}}</a>
+      {{end}}
+    </div>
+  {{else}}
+    <p>Register a runtime to create an agent.</p>
+    <a class="button primary settings-form" href="/runtimes">Go to Runtimes</a>
+  {{end}}
+  <p class="settings-form"><a class="small-link" href="/agents/new/provider">Add provider-backed agent</a></p>
 {{end}}
 
 {{define "agent-detail-actions"}}
-<form class="actions settings-form" method="post" action="/agents/archive/{{.AgentEdit.ID}}">
- <input type="hidden" name="csrf" value="{{.CSRF}}">
- {{if .AgentEdit.Archived}}<button class="button" name="action" value="restore">Restore</button>{{else}}<button class="button" name="action" value="archive">Archive</button>{{end}}
-</form>
+  <form class="actions settings-form" method="post" action="/agents/archive/{{.AgentEdit.ID}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if .AgentEdit.Archived}}
+      <button class="button" name="action" value="restore">Restore</button>
+    {{else}}
+      <button class="button" name="action" value="archive">Archive</button>
+    {{end}}
+  </form>
 {{end}}
 
 {{define "agent-fields"}}
-{{$agent := .AgentEdit}}
-  <label>Name<input name="name" value="{{$agent.Name}}" maxlength="120" required></label>
-  <label>Model<select name="model" required><option value="">Select a model</option>{{range .Models}}<option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>{{end}}</select></label>
-  <label>Custom prompt<textarea name="prompt" rows="6" maxlength="16000">{{$agent.Prompt}}</textarea></label>
-  {{if .Library}}<fieldset><legend>Garden skills</legend>{{range .Library}}{{if not .Archived}}<label class="checkbox"><input type="checkbox" name="managed" value="{{.Name}}" {{if selectedSkill $agent.Managed .Name}}checked{{end}}> {{.Name}}</label>{{end}}{{end}}</fieldset>{{end}}
-  {{if not $agent.ID}}<a class="small-link" href="/agents/new/provider">Add provider-backed agent</a>{{end}}
-  <label>Other installed skills<textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea><span class="help">Enter the names of installed skills, one per line.</span></label>
+  {{$agent := .AgentEdit}}
+  <label>
+    Name
+    <input name="name" value="{{$agent.Name}}" maxlength="120" required>
+  </label>
+  <label>
+    Model
+    <select name="model" required>
+      <option value="">Select a model</option>
+      {{range .Models}}
+        <option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label>
+    Custom prompt
+    <textarea name="prompt" rows="6" maxlength="16000">{{$agent.Prompt}}</textarea>
+  </label>
+  {{if .Library}}
+    <fieldset>
+      <legend>Garden skills</legend>
+      {{range .Library}}
+        {{if not .Archived}}
+          <label class="checkbox"><input type="checkbox" name="managed" value="{{.Name}}" {{if selectedSkill $agent.Managed .Name}}checked{{end}}> {{.Name}}</label>
+        {{end}}
+      {{end}}
+    </fieldset>
+  {{end}}
+  {{if not $agent.ID}}
+    <a class="small-link" href="/agents/new/provider">Add provider-backed agent</a>
+  {{end}}
+  <label>
+    Other installed skills
+    <textarea name="skills" rows="3" maxlength="4096">{{$agent.Skills}}</textarea>
+    <span class="help">Enter the names of installed skills, one per line.</span>
+  </label>
 {{end}}
 
 {{define "runtime-fields"}}
-{{$runtime := .Runtime}}
-  <label>CLI executable<input class="mono" name="binary" value="{{$runtime.Binary}}" required><span class="help">Use a command on PATH or an absolute executable path.</span></label>
+  {{$runtime := .Runtime}}
+  <label>
+    CLI executable
+    <input class="mono" name="binary" value="{{$runtime.Binary}}" required>
+    <span class="help">Use a command on PATH or an absolute executable path.</span>
+  </label>
   {{if eq $runtime.Kind "codex"}}
-  <label>Authentication<select name="auth_mode">
-   <option value="chatgpt" {{if eq $runtime.AuthMode "chatgpt"}}selected{{end}}>Sign in with ChatGPT</option>
-   <option value="api" {{if eq $runtime.AuthMode "api"}}selected{{end}}>OpenAI API key</option>
-  </select></label>
+    <label>
+      Authentication
+      <select name="auth_mode">
+        <option value="chatgpt" {{if eq $runtime.AuthMode "chatgpt"}}selected{{end}}>Sign in with ChatGPT</option>
+        <option value="api" {{if eq $runtime.AuthMode "api"}}selected{{end}}>OpenAI API key</option>
+      </select>
+    </label>
   {{else}}
-  <label>Shared opencode.json<textarea class="mono" name="config" rows="12" maxlength="131072" spellcheck="false" required>{{$runtime.Config}}</textarea><span class="help">Applies to all OpenCode agents. Garden replaces inline keys and tokens with private references when you save.</span></label>
+    <label>
+      Shared opencode.json
+      <textarea class="mono" name="config" rows="12" maxlength="131072" spellcheck="false" required>{{$runtime.Config}}</textarea>
+      <span class="help">Applies to all OpenCode agents. Garden replaces inline keys and tokens with private references when you save.</span>
+    </label>
   {{end}}
 {{end}}
 
 {{define "runtime-credentials"}}
-{{$runtime := .Runtime}}
-{{if $runtime.Registered}}
- {{if and (eq $runtime.Kind "codex") (eq $runtime.AuthMode "chatgpt")}}
- <section class="panel form-panel attempt-panel">
-  <h2>ChatGPT sign-in</h2>
-  <p class="help">{{$runtime.Status}}</p>
-  {{if .Login.Status}}
-  <div class="settings-form" data-codex-sign-in="/agents/runtimes/codex/sign-in" data-pending="{{.Login.Pending}}">
-   <p data-sign-in-status role="status">{{.Login.Status}}</p>
-   <a data-sign-in-link class="small-link" {{if .Login.URL}}href="{{.Login.URL}}"{{else}}hidden{{end}} target="_blank" rel="noopener noreferrer">Continue in browser</a>
-   <p data-sign-in-code class="mono" {{if not .Login.Code}}hidden{{end}}>{{.Login.Code}}</p>
-  </div>
+  {{$runtime := .Runtime}}
+  {{if $runtime.Registered}}
+    {{if and (eq $runtime.Kind "codex") (eq $runtime.AuthMode "chatgpt")}}
+      <section class="panel form-panel attempt-panel">
+        <h2>ChatGPT sign-in</h2>
+        <p class="help">{{$runtime.Status}}</p>
+        {{if .Login.Status}}
+          <div
+            class="settings-form"
+            data-codex-sign-in="/agents/runtimes/codex/sign-in"
+            data-pending="{{.Login.Pending}}"
+          >
+            <p data-sign-in-status role="status">{{.Login.Status}}</p>
+            <a
+              data-sign-in-link
+              class="small-link"
+              {{if .Login.URL}}href="{{.Login.URL}}"{{else}}hidden{{end}}
+              target="_blank"
+              rel="noopener noreferrer"
+            >Continue in browser</a>
+            <p data-sign-in-code class="mono" {{if not .Login.Code}}hidden{{end}}>{{.Login.Code}}</p>
+          </div>
+        {{end}}
+        <form method="post" action="/agents/runtimes/codex/sign-in" class="actions settings-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button class="button primary" name="flow" value="browser">{{if eq $runtime.Status "Signed in"}}Sign in again{{else}}Sign in with ChatGPT{{end}}</button>
+          <button class="button" name="flow" value="device">Use device code</button>
+          <a class="button" href="/agents/runtimes/codex">Refresh status</a>
+        </form>
+      </section>
+    {{end}}
+    <section class="panel form-panel attempt-panel">
+      <h2>{{if eq $runtime.Kind "codex"}}OpenAI API key{{else}}Provider credentials{{end}}</h2>
+      {{range $runtime.Credentials}}
+        <p class="help"><strong>{{.Provider}}</strong> · Saved {{time .Updated}}</p>
+      {{else}}
+        <p class="help">No credentials saved.</p>
+      {{end}}
+      <form class="form settings-form" method="post" action="/agents/runtimes/{{$runtime.Kind}}/credentials">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        {{if eq $runtime.Kind "opencode"}}
+          <div class="form-grid">
+            <label>
+              Provider ID
+              <input name="provider" class="mono" placeholder="anthropic" maxlength="128" required>
+            </label>
+            <label>
+              Authentication header
+              <select name="header">
+                <option value="bearer">Bearer token</option>
+                <option value="x-api-key">X-API-Key</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            API base URL
+            <input name="endpoint" type="url" class="mono" placeholder="https://api.anthropic.com/v1" required>
+          </label>
+        {{end}}
+        <label>
+          New key or token
+          <input type="password" name="secret" maxlength="4096" autocomplete="new-password" required>
+        </label>
+        <button class="button" type="submit">Save credential</button>
+      </form>
+    </section>
   {{end}}
-  <form method="post" action="/agents/runtimes/codex/sign-in" class="actions settings-form">
-   <input type="hidden" name="csrf" value="{{.CSRF}}">
-   <button class="button primary" name="flow" value="browser">{{if eq $runtime.Status "Signed in"}}Sign in again{{else}}Sign in with ChatGPT{{end}}</button>
-   <button class="button" name="flow" value="device">Use device code</button>
-   <a class="button" href="/agents/runtimes/codex">Refresh status</a>
-  </form>
- </section>
- {{end}}
- <section class="panel form-panel attempt-panel">
-  <h2>{{if eq $runtime.Kind "codex"}}OpenAI API key{{else}}Provider credentials{{end}}</h2>
-  {{range $runtime.Credentials}}
-  <p class="help"><strong>{{.Provider}}</strong> · Saved {{time .Updated}}</p>
-  {{else}}<p class="help">No credentials saved.</p>{{end}}
-  <form class="form settings-form" method="post" action="/agents/runtimes/{{$runtime.Kind}}/credentials">
-   <input type="hidden" name="csrf" value="{{.CSRF}}">
-   {{if eq $runtime.Kind "opencode"}}
-   <div class="form-grid">
-    <label>Provider ID<input name="provider" class="mono" placeholder="anthropic" maxlength="128" required></label>
-    <label>Authentication header<select name="header"><option value="bearer">Bearer token</option><option value="x-api-key">X-API-Key</option></select></label>
-   </div>
-   <label>API base URL<input name="endpoint" type="url" class="mono" placeholder="https://api.anthropic.com/v1" required></label>
-   {{end}}
-   <label>New key or token<input type="password" name="secret" maxlength="4096" autocomplete="new-password" required></label>
-   <button class="button" type="submit">Save credential</button>
-  </form>
- </section>
-{{end}}
 {{end}}

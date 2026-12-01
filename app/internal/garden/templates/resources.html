@@ -1,81 +1,137 @@
 {{define "resource-page"}}
-<div class="resource-page" data-resource-view="{{.Resource.View}}">
- {{template "resource-header" .Resource}}
- {{template "error" .Error}}
- {{if .Notice}}<p class="callout" role="status">{{.Notice}}{{if eq .Page "agent"}} <a href="/agents/runtimes/{{.Runtime.Kind}}">Configure runtime</a>{{end}}</p>{{end}}
- {{if eq .Resource.View "list"}}
-  {{template "resource-list" .Resource}}
-  {{if and (eq .Page "runtimes") .ShowCodexUsage}}{{template "runtime-usage-summary" .}}{{end}}
- {{else if eq .Resource.View "details"}}
-  {{template "resource-details" .}}
- {{else}}
-  {{template "resource-form" .}}
-  {{if eq .Page "runtime"}}{{template "runtime-credentials" .}}{{end}}
- {{end}}
-</div>
+  <div class="resource-page" data-resource-view="{{.Resource.View}}">
+    {{template "resource-header" .Resource}}
+    {{template "error" .Error}}
+    {{if .Notice}}
+      <p class="callout" role="status">{{.Notice}}{{if eq .Page "agent"}} <a href="/agents/runtimes/{{.Runtime.Kind}}">Configure runtime</a>{{end}}</p>
+    {{end}}
+    {{if eq .Resource.View "list"}}
+      {{template "resource-list" .Resource}}
+      {{if and (eq .Page "runtimes") .ShowCodexUsage}}
+        {{template "runtime-usage-summary" .}}
+      {{end}}
+    {{else if eq .Resource.View "details"}}
+      {{template "resource-details" .}}
+    {{else}}
+      {{template "resource-form" .}}
+      {{if eq .Page "runtime"}}
+        {{template "runtime-credentials" .}}
+      {{end}}
+    {{end}}
+  </div>
 {{end}}
 
 {{define "resource-header"}}
-{{if .Back.URL}}<a class="back" href="{{.Back.URL}}">{{.Back.Label}}</a>{{end}}
-<header class="page-header">
- <div><h1 id="resource-title">{{.Title}}</h1>{{if .Status}}<div class="heading-meta"><span class="status">{{.Status}}</span></div>{{end}}</div>
- {{if .Primary.URL}}<a class="button primary" href="{{.Primary.URL}}">{{.Primary.Label}}</a>{{end}}
-</header>
+  {{if .Back.URL}}
+    <a class="back" href="{{.Back.URL}}">{{.Back.Label}}</a>
+  {{end}}
+  <header class="page-header">
+    <div>
+      <h1 id="resource-title">{{.Title}}</h1>
+      {{if .Status}}
+        <div class="heading-meta">
+          <span class="status">{{.Status}}</span>
+        </div>
+      {{end}}
+    </div>
+    {{if .Primary.URL}}
+      <a class="button primary" href="{{.Primary.URL}}">{{.Primary.Label}}</a>
+    {{end}}
+  </header>
 {{end}}
 
 {{define "resource-list"}}
-<div class="panel resource-list">
- <table class="resource-table" aria-labelledby="resource-title">
-  <thead><tr><th scope="col">Name</th><th scope="col">Details</th><th scope="col">Status</th></tr></thead>
-  <tbody>
-   {{range .Rows}}
-   <tr>
-    <th scope="row"><a href="{{.URL}}">{{.Name}}</a></th>
-    <td>{{if .Details}}{{.Details}}{{else}}—{{end}}</td>
-    <td><span class="status">{{.Status}}</span></td>
-   </tr>
-   {{else}}
-   <tr><td colspan="3" class="resource-empty">{{.Empty}}</td></tr>
-   {{end}}
-  </tbody>
- </table>
-</div>
+  <div class="panel resource-list">
+    <table class="resource-table" aria-labelledby="resource-title">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Details</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+          <tr>
+            <th scope="row"><a href="{{.URL}}">{{.Name}}</a></th>
+            <td>{{if .Details}}{{.Details}}{{else}}—{{end}}</td>
+            <td><span class="status">{{.Status}}</span></td>
+          </tr>
+        {{else}}
+          <tr>
+            <td colspan="3" class="resource-empty">{{.Empty}}</td>
+          </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
 {{end}}
 
 {{define "resource-details"}}
-<section class="panel form-panel resource-details" aria-labelledby="resource-title">
- <dl class="resource-facts">
-  {{range .Resource.Facts}}
-  <div><dt>{{.Label}}</dt><dd>{{if .Value}}{{.Value}}{{else}}None{{end}}</dd></div>
-  {{end}}
- </dl>
- {{if eq .Page "agent-detail"}}{{template "agent-detail-actions" .}}{{end}}
- {{if eq .Page "provider-detail"}}<div class="actions settings-form"><a class="button" href="/agents/new/provider?provider={{.Provider.ID}}">Create agent</a></div>{{end}}
- {{if eq .Page "runtime-detail"}}{{template "runtime-detail-actions" .}}{{end}}
- {{if eq .Page "skills"}}{{template "skill-detail-actions" .}}{{end}}
-</section>
+  <section class="panel form-panel resource-details" aria-labelledby="resource-title">
+    <dl class="resource-facts">
+      {{range .Resource.Facts}}
+        <div>
+          <dt>{{.Label}}</dt>
+          <dd>{{if .Value}}{{.Value}}{{else}}None{{end}}</dd>
+        </div>
+      {{end}}
+    </dl>
+    {{if eq .Page "agent-detail"}}
+      {{template "agent-detail-actions" .}}
+    {{end}}
+    {{if eq .Page "provider-detail"}}
+      <div class="actions settings-form">
+        <a class="button" href="/agents/new/provider?provider={{.Provider.ID}}">Create agent</a>
+      </div>
+    {{end}}
+    {{if eq .Page "runtime-detail"}}
+      {{template "runtime-detail-actions" .}}
+    {{end}}
+    {{if eq .Page "skills"}}
+      {{template "skill-detail-actions" .}}
+    {{end}}
+  </section>
 {{end}}
 
 {{define "resource-form"}}
-<section class="panel form-panel" aria-labelledby="resource-title">
- {{if .Resource.Action}}
- <form class="form resource-form" method="{{or .Resource.Method "post"}}" action="{{.Resource.Action}}">
-  {{if ne .Resource.Method "get"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
-  {{if eq .Page "agent"}}{{template "agent-fields" .}}{{end}}
-  {{if eq .Page "runtime"}}{{template "runtime-fields" .}}{{end}}
-  {{if eq .Page "new-runtime"}}{{template "runtime-kind-field" .}}{{end}}
-  {{if eq .Page "new-custom-runtime" "edit-runtime"}}{{template "custom-runtime-fields" .}}{{end}}
-  {{if eq .Page "new-provider" "edit-provider"}}{{template "provider-fields" .}}{{end}}
-  {{if eq .Page "provider-agent"}}{{template "provider-agent-fields" .}}{{end}}
-  {{if eq .Page "skills"}}{{template "skill-fields" .}}{{end}}
-  {{if eq .Page "mcp-edit"}}{{template "mcp-fields" .}}{{end}}
-  <div class="actions">
-   <button class="button primary" type="submit" {{if .Resource.Disabled}}disabled{{end}}>{{.Resource.Submit}}</button>
-   <a class="button" href="{{.Resource.Back.URL}}">Cancel</a>
-  </div>
- </form>
- {{else}}
-  {{template "agent-runtime-options" .}}
- {{end}}
-</section>
+  <section class="panel form-panel" aria-labelledby="resource-title">
+    {{if .Resource.Action}}
+      <form class="form resource-form" method="{{or .Resource.Method "post"}}" action="{{.Resource.Action}}">
+        {{if ne .Resource.Method "get"}}
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+        {{end}}
+        {{if eq .Page "agent"}}
+          {{template "agent-fields" .}}
+        {{end}}
+        {{if eq .Page "runtime"}}
+          {{template "runtime-fields" .}}
+        {{end}}
+        {{if eq .Page "new-runtime"}}
+          {{template "runtime-kind-field" .}}
+        {{end}}
+        {{if eq .Page "new-custom-runtime" "edit-runtime"}}
+          {{template "custom-runtime-fields" .}}
+        {{end}}
+        {{if eq .Page "new-provider" "edit-provider"}}
+          {{template "provider-fields" .}}
+        {{end}}
+        {{if eq .Page "provider-agent"}}
+          {{template "provider-agent-fields" .}}
+        {{end}}
+        {{if eq .Page "skills"}}
+          {{template "skill-fields" .}}
+        {{end}}
+        {{if eq .Page "mcp-edit"}}
+          {{template "mcp-fields" .}}
+        {{end}}
+        <div class="actions">
+          <button class="button primary" type="submit" {{if .Resource.Disabled}}disabled{{end}}>{{.Resource.Submit}}</button>
+          <a class="button" href="{{.Resource.Back.URL}}">Cancel</a>
+        </div>
+      </form>
+    {{else}}
+      {{template "agent-runtime-options" .}}
+    {{end}}
+  </section>
 {{end}}

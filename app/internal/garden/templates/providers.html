@@ -1,13 +1,50 @@
 {{define "provider-fields"}}
-<label>Name<input name="name" value="{{.Provider.Name}}" required></label>
-<label>OpenAI-compatible base URL<input type="url" name="endpoint" value="{{.Provider.Endpoint}}" required placeholder="https://provider.example/v1"></label>
-<label>API key<input type="password" name="key" autocomplete="new-password">{{if .Provider.HasKey}}<span class="help">Leave blank to keep the saved API key.</span>{{end}}</label>
+  <label>
+    Name
+    <input name="name" value="{{.Provider.Name}}" required>
+  </label>
+  <label>
+    OpenAI-compatible base URL
+    <input
+      type="url"
+      name="endpoint"
+      value="{{.Provider.Endpoint}}"
+      required
+      placeholder="https://provider.example/v1"
+    >
+  </label>
+  <label>
+    API key
+    <input type="password" name="key" autocomplete="new-password">
+    {{if .Provider.HasKey}}
+      <span class="help">Leave blank to keep the saved API key.</span>
+    {{end}}
+  </label>
 {{end}}
 
 {{define "provider-agent-fields"}}
-{{if not .Providers}}<p><a href="/settings/providers/new">Add a provider</a> to create this agent.</p>{{end}}
-<label>Name<input name="name" value="{{.AgentEdit.Name}}" required></label>
-<label>Provider<select name="provider" required><option value="">Choose a provider</option>{{range .Providers}}<option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
-<label>Model ID<input name="model" value="{{.AgentEdit.Model}}" required></label>
-<label>Instructions<textarea name="instructions">{{.AgentEdit.Prompt}}</textarea></label>
+  {{if not .Providers}}
+    <p><a href="/settings/providers/new">Add a provider</a> to create this agent.</p>
+  {{end}}
+  <label>
+    Name
+    <input name="name" value="{{.AgentEdit.Name}}" required>
+  </label>
+  <label>
+    Provider
+    <select name="provider" required>
+      <option value="">Choose a provider</option>
+      {{range .Providers}}
+        <option value="{{.ID}}" {{if eq .ID $.ProviderID}}selected{{end}}>{{.Name}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label>
+    Model ID
+    <input name="model" value="{{.AgentEdit.Model}}" required>
+  </label>
+  <label>
+    Instructions
+    <textarea name="instructions">{{.AgentEdit.Prompt}}</textarea>
+  </label>
 {{end}}

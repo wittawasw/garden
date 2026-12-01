@@ -1,29 +1,42 @@
 {{define "runtime-usage-summary"}}
-<section class="panel form-panel attempt-panel">
- <h2>Codex Usage</h2>
- <p>{{.CodexAttempts}} attempts across {{.CodexIntents}} intents</p>
- <a class="button settings-form" href="/agents/codex/usage">View usage and quota</a>
-</section>
+  <section class="panel form-panel attempt-panel">
+    <h2>Codex Usage</h2>
+    <p>{{.CodexAttempts}} attempts across {{.CodexIntents}} intents</p>
+    <a class="button settings-form" href="/agents/codex/usage">View usage and quota</a>
+  </section>
 {{end}}
 
 {{define "runtime-detail-actions"}}
-{{if .Runtime.Registered}}
-<div class="actions settings-form"><a class="button" href="/agents/new?runtime={{.Runtime.Kind}}">Create agent</a></div>
-{{end}}
+  {{if .Runtime.Registered}}
+    <div class="actions settings-form">
+      <a class="button" href="/agents/new?runtime={{.Runtime.Kind}}">Create agent</a>
+    </div>
+  {{end}}
 {{end}}
 
 {{define "runtime-kind-field"}}
-{{if .Runtimes}}
-<label>Runtime type
- <select name="kind" required>
-  <option value="">Choose a runtime</option>
-  {{range .Runtimes}}<option value="{{.Kind}}">{{.Label}}</option>{{end}}
- </select>
-</label>
-{{else}}<p>All runtime types are already configured.</p>{{end}}
+  {{if .Runtimes}}
+    <label>
+      Runtime type
+      <select name="kind" required>
+        <option value="">Choose a runtime</option>
+        {{range .Runtimes}}
+          <option value="{{.Kind}}">{{.Label}}</option>
+        {{end}}
+      </select>
+    </label>
+  {{else}}
+    <p>All runtime types are already configured.</p>
+  {{end}}
 {{end}}
 
 {{define "custom-runtime-fields"}}
-  <label>Runtime name<input name="name" value="{{.CustomRuntime.Name}}" maxlength="120" required autofocus></label>
-  <label>Executable<input name="executable" value="{{.CustomRuntime.Executable}}" class="mono" required></label>
+  <label>
+    Runtime name
+    <input name="name" value="{{.CustomRuntime.Name}}" maxlength="120" required autofocus>
+  </label>
+  <label>
+    Executable
+    <input name="executable" value="{{.CustomRuntime.Executable}}" class="mono" required>
+  </label>
 {{end}}

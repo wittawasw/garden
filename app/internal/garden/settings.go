@@ -2,16 +2,21 @@ package garden
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 type mcpConnection struct {
 	Name, Endpoint    string
 	Enabled, HasToken bool
+	ToolCheck         string
+	Tools             []mcpTool
 }
 
 var mcpConnectionName = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -33,6 +38,22 @@ func (w *Web) settingsPage(rw http.ResponseWriter, r *http.Request, csrf string)
 	}
 	if r.Method == http.MethodPost {
 		action := r.PostForm.Get("action")
+		if page == "mcp-list" {
+			if action != "refresh" {
+				http.Error(rw, "Invalid MCP action.", 400)
+				return
+			}
+			if err := w.refreshAllMCP(r); err != nil {
+				w.fail(rw, err)
+				return
+			}
+			http.Redirect(rw, r, "/settings/mcp?refreshed=1", http.StatusSeeOther)
+			return
+		}
+		if action == "refresh" {
+			http.Redirect(rw, r, "/settings/mcp/internal?refreshed=1", http.StatusSeeOther)
+			return
+		}
 		if action != "enable" && action != "disable" {
 			http.Error(rw, "Invalid MCP action.", 400)
 			return
@@ -52,7 +73,7 @@ func (w *Web) settingsPage(rw http.ResponseWriter, r *http.Request, csrf string)
 			http.Error(rw, "Disable Garden Assistant before disabling Internal MCP.", 409)
 			return
 		}
-		http.Redirect(rw, r, "/settings/mcp/internal", 303)
+		http.Redirect(rw, r, "/settings/mcp/internal", http.StatusSeeOther)
 		return
 	}
 	d, err := w.page(page, csrf)
@@ -64,8 +85,14 @@ func (w *Web) settingsPage(rw http.ResponseWriter, r *http.Request, csrf string)
 		w.fail(rw, err)
 		return
 	}
+	if page == "mcp-detail" && r.URL.Query().Get("refreshed") == "1" {
+		d.Notice = "Internal tools refreshed."
+	}
 	if page == "mcp-list" {
-		rows, err := w.s.db.QueryContext(r.Context(), "SELECT name, endpoint, enabled FROM mcp_resources WHERE endpoint IS NOT NULL ORDER BY name")
+		if r.URL.Query().Get("refreshed") == "1" {
+			d.Notice = "Tool refresh complete. Check each connection for its result."
+		}
+		rows, err := w.s.db.QueryContext(r.Context(), "SELECT name, endpoint, enabled, tool_check FROM mcp_resources WHERE endpoint IS NOT NULL ORDER BY name")
 		if err != nil {
 			w.fail(rw, err)
 			return
@@ -73,7 +100,7 @@ func (w *Web) settingsPage(rw http.ResponseWriter, r *http.Request, csrf string)
 		defer rows.Close()
 		for rows.Next() {
 			var c mcpConnection
-			if err := rows.Scan(&c.Name, &c.Endpoint, &c.Enabled); err != nil {
+			if err := rows.Scan(&c.Name, &c.Endpoint, &c.Enabled, &c.ToolCheck); err != nil {
 				w.fail(rw, err)
 				return
 			}
@@ -102,10 +129,15 @@ func (w *Web) mcpConnectionPage(rw http.ResponseWriter, r *http.Request, csrf st
 	}
 	d, err := w.page(page, csrf)
 	if err == nil && name != "" {
-		err = w.s.db.QueryRowContext(r.Context(), "SELECT name, endpoint, enabled FROM mcp_resources WHERE name=? AND endpoint IS NOT NULL", name).Scan(&d.MCPConnection.Name, &d.MCPConnection.Endpoint, &d.MCPConnection.Enabled)
+		var toolsJSON string
+		c := &d.MCPConnection
+		err = w.s.db.QueryRowContext(r.Context(), "SELECT name, endpoint, enabled, tool_check, tools_json FROM mcp_resources WHERE name=? AND endpoint IS NOT NULL", name).Scan(&c.Name, &c.Endpoint, &c.Enabled, &c.ToolCheck, &toolsJSON)
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(rw, r)
 			return
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(toolsJSON), &c.Tools)
 		}
 	}
 	if err != nil {
@@ -113,6 +145,10 @@ func (w *Web) mcpConnectionPage(rw http.ResponseWriter, r *http.Request, csrf st
 		return
 	}
 	if r.Method == http.MethodPost {
+		if r.PostForm.Get("action") == "refresh" {
+			w.checkMCPAndRedirect(rw, r, d.MCPConnection.Name, d.MCPConnection.Endpoint)
+			return
+		}
 		w.updateMCPConnection(rw, r, d.MCPConnection)
 		return
 	}
@@ -158,7 +194,7 @@ func (w *Web) updateMCPConnection(rw http.ResponseWriter, r *http.Request, c mcp
 		w.fail(rw, err)
 		return
 	}
-	http.Redirect(rw, r, "/settings/mcp/connections/"+c.Name, 303)
+	w.checkMCPAndRedirect(rw, r, c.Name, c.Endpoint)
 }
 
 func validMCPToken(token string) bool {
@@ -218,5 +254,54 @@ func (w *Web) addMCPConnection(rw http.ResponseWriter, r *http.Request) {
 		w.fail(rw, err)
 		return
 	}
-	http.Redirect(rw, r, "/settings/mcp/connections/"+name, 303)
+	w.checkMCPAndRedirect(rw, r, name, endpoint)
+}
+
+func (w *Web) checkMCPAndRedirect(rw http.ResponseWriter, r *http.Request, name, endpoint string) {
+	if err := w.refreshMCP(r.Context(), name, endpoint); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, "/settings/mcp/connections/"+name, http.StatusSeeOther)
+}
+
+func (w *Web) refreshAllMCP(r *http.Request) error {
+	ctx := r.Context()
+	rows, err := w.s.db.QueryContext(ctx, "SELECT name, endpoint FROM mcp_resources WHERE endpoint IS NOT NULL ORDER BY name")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var connections []mcpConnection
+	for rows.Next() {
+		var c mcpConnection
+		if err := rows.Scan(&c.Name, &c.Endpoint); err != nil {
+			return err
+		}
+		connections = append(connections, c)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var workers sync.WaitGroup
+	results := make(chan error, len(connections))
+	slots := make(chan struct{}, 4)
+	for _, c := range connections {
+		slots <- struct{}{}
+		workers.Add(1)
+		go func(c mcpConnection) {
+			defer workers.Done()
+			defer func() { <-slots }()
+			if err := w.refreshMCP(ctx, c.Name, c.Endpoint); err != nil {
+				results <- fmt.Errorf("record MCP discovery for %s: %w", c.Name, err)
+			}
+		}(c)
+	}
+	workers.Wait()
+	close(results)
+	var result error
+	for err := range results {
+		result = errors.Join(result, err)
+	}
+	return result
 }

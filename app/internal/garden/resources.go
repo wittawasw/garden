@@ -132,14 +132,21 @@ func (d viewData) resourcePage() resourcePage {
 		if d.Page == "mcp-connection-edit" {
 			return resourcePage{View: "edit", Title: "Edit " + c.Name, Back: resourceLink{url, "MCP connection"}, Action: url, Submit: "Save settings"}
 		}
-		return resourcePage{View: "details", Title: c.Name, Status: mcpStatus(c.Enabled), Back: resourceLink{"/settings/mcp", "MCP"}, Primary: resourceLink{url + "/edit", "Edit"}, Facts: []resourceFact{{"Endpoint", c.Endpoint}}}
+		p := resourcePage{View: "details", Title: c.Name, Status: mcpStatus(c.Enabled), Back: resourceLink{"/settings/mcp", "MCP"}, Primary: resourceLink{url + "/edit", "Edit"}, Facts: []resourceFact{{"Endpoint", c.Endpoint}, {"Tool check", mcpToolCheck(c.ToolCheck)}}}
+		if c.ToolCheck == "ok" && len(c.Tools) == 0 {
+			p.Facts = append(p.Facts, resourceFact{"Tools", "No tools available."})
+		}
+		for _, tool := range c.Tools {
+			p.Facts = append(p.Facts, resourceFact{tool.Name, tool.Description})
+		}
+		return p
 	case "mcp-list", "mcp-detail", "mcp-edit":
 		status := mcpStatus(d.MCPEnabled)
 		const url = "/settings/mcp/internal"
 		if d.Page == "mcp-list" {
 			p := resourcePage{View: "list", Title: "MCP", Primary: resourceLink{"/settings/mcp/new", "Add MCP Connection"}, Rows: []resourceRow{{"Internal MCP", url, "Garden tools", status}}}
 			for _, c := range d.MCPConnections {
-				p.Rows = append(p.Rows, resourceRow{c.Name, "/settings/mcp/connections/" + c.Name, c.Endpoint, mcpStatus(c.Enabled)})
+				p.Rows = append(p.Rows, resourceRow{c.Name, "/settings/mcp/connections/" + c.Name, c.Endpoint + " · " + mcpToolCheck(c.ToolCheck), mcpStatus(c.Enabled)})
 			}
 			return p
 		}
@@ -195,4 +202,15 @@ func providerStatus(provider providerResource) string {
 		return "API key saved"
 	}
 	return "No API key"
+}
+
+func mcpToolCheck(check string) string {
+	switch check {
+	case "":
+		return "Tools haven't been checked."
+	case "ok":
+		return "Tools refreshed."
+	default:
+		return check
+	}
 }

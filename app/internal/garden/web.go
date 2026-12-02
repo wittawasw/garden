@@ -72,13 +72,14 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 }).ParseFS(assets, "templates/*.html"))
 
 type Web struct {
-	s           *Store
-	scheduler   *Scheduler
-	username    string
-	password    []byte
-	activeChats sync.Map
-	picker      sync.Mutex
-	codexLogin  codexLogin
+	s            *Store
+	scheduler    *Scheduler
+	username     string
+	password     []byte
+	activeChats  sync.Map
+	picker       sync.Mutex
+	mcpDiscovery sync.Map
+	codexLogin   codexLogin
 }
 
 func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, error) {
@@ -174,7 +175,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /intents/{id}/live", w.auth(w.live))
 	mux.HandleFunc("GET /runs/{id}/log", w.auth(w.logfile))
 	mux.HandleFunc("POST /logout", w.auth(w.logout))
-	for _, route := range []string{"GET /settings", "GET /settings/mcp", "GET /settings/mcp/new", "POST /settings/mcp/new", "GET /settings/mcp/connections/{name}", "GET /settings/mcp/connections/{name}/edit", "POST /settings/mcp/connections/{name}", "GET /settings/mcp/internal", "GET /settings/mcp/internal/edit", "POST /settings/mcp/internal"} {
+	for _, route := range []string{"GET /settings", "GET /settings/mcp", "POST /settings/mcp", "GET /settings/mcp/new", "POST /settings/mcp/new", "GET /settings/mcp/connections/{name}", "GET /settings/mcp/connections/{name}/edit", "POST /settings/mcp/connections/{name}", "GET /settings/mcp/internal", "GET /settings/mcp/internal/edit", "POST /settings/mcp/internal"} {
 		mux.HandleFunc(route, w.auth(w.settingsPage))
 	}
 	w.registerAssistant(mux)

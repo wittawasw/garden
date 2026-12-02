@@ -6,6 +6,9 @@
       <p class="callout" role="status">{{.Notice}}{{if eq .Page "agent"}} <a href="/agents/runtimes/{{.Runtime.Kind}}">Configure runtime</a>{{end}}</p>
     {{end}}
     {{if eq .Resource.View "list"}}
+      {{if eq .Page "mcp-list"}}
+        {{template "mcp-refresh" .}}
+      {{end}}
       {{template "resource-list" .Resource}}
       {{if and (eq .Page "runtimes") .ShowCodexUsage}}
         {{template "runtime-usage-summary" .}}
@@ -77,6 +80,9 @@
         </div>
       {{end}}
     </dl>
+    {{if eq .Page "mcp-connection" "mcp-detail"}}
+      {{template "mcp-refresh" .}}
+    {{end}}
     {{if eq .Page "agent-detail"}}
       {{template "agent-detail-actions" .}}
     {{end}}
@@ -137,4 +143,11 @@
       {{template "agent-runtime-options" .}}
     {{end}}
   </section>
+{{end}}
+
+{{define "mcp-refresh"}}
+  <form class="actions settings-form" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="button" name="action" value="refresh">{{if eq .Page "mcp-list"}}Refresh all MCP connections{{else}}Refresh tools{{end}}</button>
+  </form>
 {{end}}

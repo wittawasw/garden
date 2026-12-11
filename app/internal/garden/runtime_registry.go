@@ -6,7 +6,7 @@ import (
 )
 
 type Runtime struct {
-	ID               int64
+	ID               string
 	Name, Executable string
 }
 
@@ -110,7 +110,8 @@ func (w *Web) runtimeDetail(rw http.ResponseWriter, r *http.Request, csrf string
 func (w *Web) customRuntimeData(r *http.Request, page, csrf string) (viewData, error) {
 	data, err := w.page(page, csrf)
 	if err == nil && r.PathValue("id") != "" {
-		err = w.s.db.QueryRow("SELECT id, name, executable FROM runtimes WHERE id=?", idValue(r.PathValue("id"))).
+		id := r.PathValue("id")
+		err = w.s.db.QueryRow("SELECT id, name, executable FROM runtimes WHERE id=? OR legacy_id=?", id, id).
 			Scan(&data.CustomRuntime.ID, &data.CustomRuntime.Name, &data.CustomRuntime.Executable)
 	}
 	return data, err
@@ -148,8 +149,11 @@ func (w *Web) createRuntime(rw http.ResponseWriter, r *http.Request, csrf string
 		return
 	}
 	destination := "/runtimes"
-	if runtime.ID == 0 {
-		_, err = w.s.db.Exec("INSERT INTO runtimes(name, executable) VALUES (?, ?)", runtime.Name, runtime.Executable)
+	if runtime.ID == "" {
+		runtime.ID, err = newResourceID()
+		if err == nil {
+			_, err = w.s.db.Exec("INSERT INTO runtimes(id, name, executable) VALUES (?, ?, ?)", runtime.ID, runtime.Name, runtime.Executable)
+		}
 	} else {
 		_, err = w.s.db.Exec("UPDATE runtimes SET name=?, executable=? WHERE id=?", runtime.Name, runtime.Executable, runtime.ID)
 		destination = customRuntimeURL(runtime.ID)

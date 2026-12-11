@@ -24,6 +24,7 @@ type Store struct {
 }
 
 type Project struct {
+	GithubRepo, Target   string
 	ID                   int64
 	Name, Path, AgentEnv string
 }
@@ -43,11 +44,15 @@ func (i Intent) AgentLabel() string {
 }
 
 type Attempt struct {
-	ID, IntentID, Started, Finished            int64
-	Status, Session, Head, Tree, Diff, Summary string
-	PGID                                       int
-	codexUsage                                 *codexTokens
-	codexHold                                  *codexHold
+	ReviewBody                                                                         string
+	CopyReviewBody                                                                     bool
+	ReviewURL                                                                          string
+	PublishState, PublishRepo, PublishTarget, PublishBranch, PublishSHA, PublishDetail string
+	ID, IntentID, Started, Finished                                                    int64
+	Status, Session, Head, Tree, Diff, Summary                                         string
+	PGID                                                                               int
+	codexUsage                                                                         *codexTokens
+	codexHold                                                                          *codexHold
 }
 
 func Open(dir string) (*Store, error) {
@@ -86,10 +91,10 @@ func Open(dir string) (*Store, error) {
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns','hosts','host_runtimes','host_pairings','host_projects','host_git_tasks')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 15 {
+	if tables != 20 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil
@@ -135,7 +140,7 @@ func (s *Store) intent(id int64) (Intent, error) {
 }
 
 func (s *Store) projects() ([]Project, error) {
-	rows, err := s.db.Query("SELECT id,name,path,agent_env FROM projects ORDER BY name,id")
+	rows, err := s.db.Query("SELECT id,name,path,agent_env,github_repo,target_branch FROM projects ORDER BY name,id")
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +148,7 @@ func (s *Store) projects() ([]Project, error) {
 	var projects []Project
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.AgentEnv); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.AgentEnv, &p.GithubRepo, &p.Target); err != nil {
 			return nil, err
 		}
 		projects = append(projects, p)
@@ -152,8 +157,8 @@ func (s *Store) projects() ([]Project, error) {
 }
 
 func (s *Store) attempts(id int64) ([]Attempt, error) {
-	rows, err := s.db.Query(`SELECT id,intent_id,started,finished,status,session,head,tree,diff,summary,pgid
- FROM attempts WHERE intent_id=? ORDER BY id DESC`, id)
+	rows, err := s.db.Query(`SELECT a.id,intent_id,started,finished,status,session,head,tree,diff,summary,pgid,COALESCE(g.state,''),COALESCE(g.repo,''),COALESCE(g.target,''),COALESCE(g.branch,''),COALESCE(g.sha,''),COALESCE(g.detail,'')
+ FROM attempts a LEFT JOIN host_git_tasks g ON g.attempt_id=a.id WHERE intent_id=? ORDER BY a.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +166,7 @@ func (s *Store) attempts(id int64) ([]Attempt, error) {
 	var attempts []Attempt
 	for rows.Next() {
 		var a Attempt
-		if err := rows.Scan(&a.ID, &a.IntentID, &a.Started, &a.Finished, &a.Status, &a.Session, &a.Head, &a.Tree, &a.Diff, &a.Summary, &a.PGID); err != nil {
+		if err := rows.Scan(&a.ID, &a.IntentID, &a.Started, &a.Finished, &a.Status, &a.Session, &a.Head, &a.Tree, &a.Diff, &a.Summary, &a.PGID, &a.PublishState, &a.PublishRepo, &a.PublishTarget, &a.PublishBranch, &a.PublishSHA, &a.PublishDetail); err != nil {
 			return nil, err
 		}
 		attempts = append(attempts, a)
@@ -176,16 +181,20 @@ func (s *Store) recoverRuns() error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(`UPDATE intents SET status='interrupted',reason='Garden stopped during an attempt. Confirm its processes have exited to release the queue.'
- WHERE id IN (SELECT intent_id FROM attempts WHERE status='running')`); err != nil {
+ WHERE id IN (SELECT intent_id FROM attempts WHERE status='running' AND host_id IS NULL)`); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE attempts SET status='interrupted',finished=? WHERE status='running'", time.Now().Unix()); err != nil {
+	if _, err = tx.Exec("UPDATE attempts SET status='interrupted',finished=? WHERE status='running' AND host_id IS NULL", time.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) claim() (Intent, Project, Attempt, error) {
+	return s.claimForHost(0)
+}
+
+func (s *Store) claimForHost(host int64) (Intent, Project, Attempt, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Intent{}, Project{}, Attempt{}, err
@@ -195,7 +204,10 @@ func (s *Store) claim() (Intent, Project, Attempt, error) {
 	i, err := readIntent(tx.QueryRow(`SELECT `+intentFields+` FROM intents i JOIN projects p ON p.id=i.project_id
  WHERE i.status='queued' AND i.due<=? AND NOT EXISTS (SELECT 1 FROM intents WHERE status='interrupted')
  AND NOT EXISTS (SELECT 1 FROM codex_quota_holds q WHERE q.runtime=i.agent AND (q.retry_at=0 OR q.retry_at>?))
- AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now, now))
+ AND ((?=0 AND NOT EXISTS (SELECT 1 FROM host_projects hp WHERE hp.project_id=i.project_id))
+ OR EXISTS (SELECT 1 FROM host_projects hp JOIN host_runtimes hr ON hr.host_id=hp.host_id
+ WHERE hp.project_id=i.project_id AND hp.host_id=? AND hr.kind=i.agent AND hr.enabled AND hr.ready))
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now, now, host, host))
 	if err != nil {
 		return i, Project{}, Attempt{}, err
 	}
@@ -209,7 +221,7 @@ func (s *Store) claim() (Intent, Project, Attempt, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return i, p, a, err
 	}
-	result, err := tx.Exec("INSERT INTO attempts(intent_id,started) VALUES (?,?)", i.ID, now)
+	result, err := tx.Exec("INSERT INTO attempts(intent_id,started,host_id) VALUES (?,?,NULLIF(?,0))", i.ID, now, host)
 	if err != nil {
 		return i, p, a, err
 	}

@@ -77,6 +77,7 @@ type Web struct {
 	username     string
 	password     []byte
 	activeChats  sync.Map
+	hostFinish   sync.Mutex
 	picker       sync.Mutex
 	mcpDiscovery sync.Map
 	codexLogin   codexLogin
@@ -94,6 +95,8 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
+	Hosts                                     []hostView
+	Pairing                                   string
 	Chats                                     []assistantOption
 	ChatID                                    int64
 	Turns                                     []assistantTurn
@@ -138,6 +141,8 @@ type viewData struct {
 
 func (d viewData) SettingsSection() string {
 	switch d.Page {
+	case "hosts", "host-login":
+		return "Hosts"
 	case "settings":
 		return "General"
 	case "assistant-settings":
@@ -181,6 +186,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	w.registerAssistant(mux)
 	w.registerProviders(mux)
 	w.registerAgents(mux)
+	w.registerHosts(mux)
 	mux.HandleFunc("GET /skills/library/new", w.auth(w.skillsPage))
 	mux.HandleFunc("GET /skills/{name}/edit", w.auth(w.skillsPage))
 	for _, method := range []string{"GET", "POST"} {
@@ -571,6 +577,10 @@ func (w *Web) detail(rw http.ResponseWriter, r *http.Request, csrf string) {
 	if err != nil {
 		w.fail(rw, err)
 		return
+	}
+	for idx := range d.Attempts {
+		a := &d.Attempts[idx]
+		a.prepareReview(r.Context(), d.Intent, w.s.workPath(d.Intent.ID))
 	}
 	if len(d.Attempts) > 0 {
 		d.LastOutput, _ = readTail(w.s.logPath(d.Attempts[0].ID), 48<<10)

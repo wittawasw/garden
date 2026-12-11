@@ -4,18 +4,22 @@ Garden is a single-user dashboard for following development intents across local
 
 ## Run locally
 
-Use macOS or Linux with Go 1.22+, Ruby with Bundler, Git, and a C compiler for the SQLite driver. Install the CLIs you plan to register in Garden.
+Use macOS or Linux with Go 1.22+, Ruby with Bundler, Git, Overmind, and a C compiler for the SQLite driver. Install the CLIs you plan to register in Garden.
 
 ```sh
 bundle install
-export GARDEN_USERNAME=garden
-export GARDEN_PASSWORD='replace-with-your-password'
+cp -n .env.example .env
+```
+
+Set `GARDEN_USERNAME` and `GARDEN_PASSWORD` in `.env` before starting Garden.
+
+```sh
 make run
 ```
 
 Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on loopback by default. If exposing it beyond your computer, keep it behind HTTPS. Commands run with your local user's permissions, so register repositories you trust and use acceptance commands you intend to execute.
 
-- Run Garden from the repository root. `make run` runs the Ruby migrations before starting the server. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
+- Run Garden from the repository root. `make run` starts Overmind with `Procfile`, which builds Garden and runs the Ruby migrations before starting the server. For production, run `make build` followed by `make run-production`; Overmind uses `Procfile.production` to migrate and start the built server. Both read `.env`, and exported variables take precedence. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
 - Set `GARDEN_DATA_DIR` to use another local directory. Relative paths are resolved from the working directory.
 - `PORT` changes the port. The default is `8080`.
 - `GARDEN_CODEX` and `GARDEN_OPENCODE` set the initial executable paths shown in the runtime form.
@@ -52,3 +56,29 @@ Ask “Draft an intent to add an undo button after deleting a note in Project A.
 Settings → MCP lists Internal MCP and its tools. Enabling the assistant enables Internal MCP. Disable the assistant before disabling Internal MCP.
 
 The same tools and instructions are available to local MCP clients. Set GARDEN_MCP_TOKEN to a private random token before starting Garden to enable POST /mcp on its loopback port. Configure a Streamable HTTP client with that endpoint and an Authorization bearer token. The token grants access to project and agent discovery, intent search and details, draft creation, intent editing and queuing across the workspace.
+
+### Development hosts
+
+Run `make run`. Open Settings → Hosts and generate a pairing token. The displayed command installs a user service (launchd on macOS, systemd on Linux). Build downloads for other platforms with `make host-downloads`. Linux user services need a running user systemd instance. Configure lingering if the worker should stay online after logout.
+
+Enroll the development host once using a pairing token from Settings → Hosts:
+
+    ./bin/garden-host enroll --server http://127.0.0.1:8084 --data .garden/local-host
+
+`make run` starts both the server and garden-host through `Procfile`. The development host uses `.garden/local-host` for its enrollment and private state.
+
+Enrollment reads one line from stdin, including piped input. Keep the private client directory across restarts. A host uses a revocable bearer credential over HTTPS (HTTP is permitted on loopback). Garden stores only the token digests. Host access grants execution of project code under the client OS account.
+
+In Hosts, enable a runtime and assign a project. Use a local repository path for same-machine testing or a Git SSH URL accessible with the host account's key. The starting commit in Garden's project must be available in that repository. The client checks out an isolated clone per attempt. Set an optional setup command on the project assignment to install dependencies before each run. For Codex subscription access choose “Sign in to Codex”, refresh Hosts, then open the displayed OpenAI link and enter the code. The client's private Codex home retains the session. For API credentials, use Garden's runtime credential settings. Project variables and selected provider credentials travel with the assigned attempt. Provider keys are used by a temporary loopback proxy on the host.
+
+Queue an intent using the enabled agent. Assigned projects wait for an enabled, ready runtime on an assigned host. Unassigned projects use the existing local scheduler. Garden keeps its existing one-attempt queue. Acceptance runs on the host. Garden records the returned patch and applies verified changes to its project checkout. Host attempt checkouts and logs remain under the client data directory. Restart the client to retry an undelivered result.
+
+Inspect the current database with `sqlite3 .garden/garden.db`. Tables `hosts`, `host_runtimes`, and `host_projects` contain enrollment, capability, and assignment records. Join `attempts.host_id` to `hosts.id` for execution history.
+
+On the host page, Install uses npm to install the selected CLI under the client data directory. Node and npm must already be on the service account’s PATH. The client also detects existing CLI installations. Codex authentication can be selected separately on each host. Newly saved runtime provider credentials are encrypted with the private `credential.key` in Garden’s data directory. Keep that file with backups. Previously saved credentials remain readable and are encrypted when saved again.
+
+### Publish verified host attempts to GitHub
+
+In the project’s GitHub publishing settings, select **Use origin and current branch** or save a GitHub repository and pull request target. In **Hosts**, choose **Set up GitHub access** on its project assignment. Add the displayed public key to that repository’s deploy keys with write access. **Verify access** reads the target and creates, checks, and deletes a temporary branch.
+
+Setting up the key opts that host and project into branch publishing. A changed, accepted tree is committed with the intent’s base as its parent. Garden records the SHA before the host pushes. The attempt page shows publication status, retry, and a pull request link. An unchanged tree creates no branch. A retry reuses the commit and rejects a conflicting remote branch. The configured GitHub target and Garden’s local project checkout are left intact for review.

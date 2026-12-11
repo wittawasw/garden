@@ -1,0 +1,111 @@
+{{define "hosts"}}
+  <header class="page-header">
+    <h1>Hosts</h1>
+    <form method="post" action="/hosts">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="button primary" name="action" value="pair">Connect a host</button>
+    </form>
+  </header>
+  {{if .Pairing}}
+    <section class="panel form-panel">
+      <h2>Install the host client</h2>
+      <p>Run this command on the host, then paste the token. It expires in ten minutes.</p>
+      <pre>curl -fsSL {{.Notice}}/install.sh -o /tmp/garden-install.sh &amp;&amp; sh /tmp/garden-install.sh</pre>
+      <p><code>{{.Pairing}}</code></p>
+    </section>
+  {{end}}
+  {{range .Hosts}}
+    {{$host := .ID}}
+    <section class="panel form-panel">
+      <h2>{{.Name}}</h2>
+      <p>{{.Platform}} · {{if .Revoked}}Revoked{{else if .Online}}Online{{else}}Offline{{end}}</p>
+      {{if .Active}}
+        <form method="post" action="/hosts">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="host" value="{{.ID}}">
+          <input type="hidden" name="attempt" value="{{.Active}}">
+          <button name="action" value="interrupt">Interrupt attempt {{.Active}}</button>
+        </form>
+      {{end}}
+      {{if not .Revoked}}
+        {{range .Runtimes}}
+          <h3>{{runtimeLabel .Kind}}</h3>
+          <form method="post" action="/hosts" class="settings-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="host" value="{{$host}}">
+            <input type="hidden" name="kind" value="{{.Kind}}">
+            <p>{{if .Version}}{{.Version}}{{else}}Missing executable{{end}} · {{if .Ready}}Ready{{else}}Unavailable{{end}} · {{if .Enabled}}Enabled{{else}}Disabled{{end}}</p>
+            {{if .SetupStatus}}<p>{{.SetupStatus}}</p>{{end}}
+            {{if not .Version}}
+              <button name="action" value="install">Install {{runtimeLabel .Kind}}</button>
+            {{end}}
+            <button name="action" value="toggle">{{if .Enabled}}Disable{{else}}Enable{{end}}</button>
+            {{if eq .Kind "codex"}}
+              <label>Authentication
+                <select name="mode">
+                  <option value="runtime">Runtime default</option>
+                  <option value="chatgpt" {{if eq .AuthMode "chatgpt"}}selected{{end}}>ChatGPT sign-in</option>
+                  <option value="api" {{if eq .AuthMode "api"}}selected{{end}}>Garden API credential</option>
+                </select>
+              </label>
+              <button name="action" value="mode">Save authentication</button>
+              {{if .Version}}<button name="action" value="login">Sign in to Codex</button>{{end}}
+            {{end}}
+          </form>
+        {{end}}
+        {{if .LoginStatus}}
+          <p>{{.LoginStatus}}
+            {{if .LoginURL}}
+              <a href="{{.LoginURL}}" target="_blank" rel="noreferrer">Open OpenAI sign-in</a>
+              <code>{{.LoginCode}}</code>
+            {{end}}
+          </p>
+        {{end}}
+      {{end}}
+      <h3>Projects</h3>
+      {{range .Projects}}
+        <form method="post" action="/hosts">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="host" value="{{$host}}">
+          <input type="hidden" name="project" value="{{.ID}}">
+          <a href="/projects/{{.ID}}">{{.Name}}</a> · {{.Repository}} {{if .Setup}}<code>{{.Setup}}</code>{{end}}
+          {{if .GithubRepo}}
+            <p>GitHub · {{.GithubRepo}} · {{.Target}}</p>
+            <button name="action" value="git-key">Set up GitHub access</button>
+            {{if .PublicKey}}
+              <label>Deploy public key <input readonly value="{{.PublicKey}}"></label>
+              <button type="button" data-copy-key="{{.PublicKey}}">Copy public key</button>
+              <a href="https://github.com/{{.GithubRepo}}/settings/keys" rel="noreferrer" target="_blank">Add deploy key on GitHub</a>
+              <button name="action" value="git-verify">Verify access</button>
+            {{end}}
+            <p>{{.GitStatus}}</p>
+          {{end}}
+          <button name="action" value="unassign">Unassign</button>
+        </form>
+      {{else}}
+        <p>No assigned projects.</p>
+      {{end}}
+      {{if and $.Projects (not .Revoked)}}
+        <form method="post" action="/hosts" class="settings-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="host" value="{{.ID}}">
+          <label>Project
+            <select name="project">{{range $.Projects}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+          </label>
+          <label>Git SSH URL or repository path on host <input name="repository" required></label>
+          <label>Setup command (optional) <input name="setup" maxlength="3000"></label>
+          <button name="action" value="assign">Assign project</button>
+        </form>
+      {{end}}
+      {{if not .Revoked}}
+        <form method="post" action="/hosts" class="settings-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="host" value="{{.ID}}">
+          <button name="action" value="revoke">Revoke host</button>
+        </form>
+      {{end}}
+    </section>
+  {{else}}
+    <p>No hosts connected.</p>
+  {{end}}
+{{end}}

@@ -129,10 +129,19 @@ func (w *Web) saveRuntime(rw http.ResponseWriter, r *http.Request, csrf string) 
 	runtime := agentRuntime{Kind: kind, Binary: strings.TrimSpace(r.PostForm.Get("binary")), AuthMode: "chatgpt", Config: "{}"}
 	resolved, err := resolveBinary(runtime.Binary)
 	if err != nil {
-		w.renderRuntime(rw, r, csrf, 400, err.Error())
-		return
+		var hosted bool
+		lookupErr := w.s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM host_runtimes WHERE kind=? AND enabled)", kind).Scan(&hosted)
+		if lookupErr != nil {
+			w.fail(rw, lookupErr)
+			return
+		}
+		if !hosted || runtime.Binary != kind {
+			w.renderRuntime(rw, r, csrf, 400, err.Error())
+			return
+		}
+	} else {
+		runtime.Binary = resolved
 	}
-	runtime.Binary = resolved
 	if kind == "codex" {
 		runtime.AuthMode = r.PostForm.Get("auth_mode")
 		if runtime.AuthMode != "chatgpt" && runtime.AuthMode != "api" {

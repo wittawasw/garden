@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joho/godotenv"
+
 	"starter/internal/garden"
 )
 
@@ -21,6 +23,21 @@ func main() {
 }
 
 func run() error {
+	settings, err := godotenv.Read(".env")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("could not load .env")
+	}
+	env := func(key, fallback string) string {
+		value, present := os.LookupEnv(key)
+		if !present {
+			value = settings[key]
+		}
+		if value == "" {
+			return fallback
+		}
+		return value
+	}
+
 	dir := env("GARDEN_DATA_DIR", ".garden")
 	store, err := garden.Open(dir)
 	if err != nil {
@@ -31,7 +48,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	web, err := garden.NewWeb(store, scheduler, os.Getenv("GARDEN_USERNAME"), os.Getenv("GARDEN_PASSWORD"))
+	web, err := garden.NewWeb(store, scheduler, env("GARDEN_USERNAME", ""), env("GARDEN_PASSWORD", ""))
 	if err != nil {
 		return err
 	}
@@ -41,7 +58,7 @@ func run() error {
 	}
 	mux := routes()
 	web.Register(mux)
-	web.RegisterMCP(mux, os.Getenv("GARDEN_MCP_TOKEN"))
+	web.RegisterMCP(mux, env("GARDEN_MCP_TOKEN", ""))
 	if err = os.Unsetenv("GARDEN_MCP_TOKEN"); err != nil {
 		return err
 	}
@@ -74,11 +91,4 @@ func run() error {
 	}
 	<-done
 	return err
-}
-
-func env(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
 }

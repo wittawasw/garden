@@ -3,6 +3,7 @@
   <html lang="en">
     <head>
       <meta charset="utf-8">
+      {{if and (eq .Page "host-login") .Login.Pending}}<meta http-equiv="refresh" content="3">{{end}}
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>{{template "page-title" .}} · Garden</title>
       <link rel="stylesheet" href="/garden-assets/garden.css">
@@ -52,6 +53,7 @@
                   class="nav-link{{if eq .SettingsSection "Agents"}} selected{{end}}"
                   {{if eq .SettingsSection "Agents"}}aria-current="page"{{end}}
                 ><span class="nav-icon" aria-hidden="true">◇</span> Agents</a>
+                <a href="/hosts" class="nav-link{{if eq .SettingsSection "Hosts"}} selected{{end}}">Hosts</a>
                 <a
                   href="/runtimes"
                   class="nav-link{{if eq .SettingsSection "Runtimes"}} selected{{end}}"
@@ -119,6 +121,15 @@
               {{if eq .Page "settings"}}
                 {{template "settings" .}}
               {{end}}
+              {{if eq .Page "host-login"}}
+                <section class="panel form-panel">
+                  <h1>Sign in to Codex</h1>
+                  <p>{{if .Login.Status}}{{.Login.Status}}{{else}}Waiting for host{{end}}</p>
+                  {{if .Login.URL}}<a href="{{.Login.URL}}" target="_blank" rel="noreferrer">Open OpenAI sign-in</a> <code>{{.Login.Code}}</code>{{end}}
+                  <p><a href="/hosts">Return to hosts</a></p>
+                </section>
+              {{end}}
+              {{if eq .Page "hosts"}}{{template "hosts" .}}{{end}}
               {{if .Resource.View}}
                 {{template "resource-page" .}}
               {{end}}
@@ -251,6 +262,17 @@
     {{end}}
   </section>
   {{if .Project.ID}}
+    <details class="panel form-panel">
+      <summary>GitHub publishing</summary>
+      <form method="post" action="/projects/{{.Project.ID}}/github" class="settings-form">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>GitHub repository <input name="repo" value="{{.Project.GithubRepo}}" placeholder="owner/repository"></label>
+        <label>Pull request target <input name="target" value="{{.Project.Target}}"></label>
+        <button name="action" value="origin">Use origin and current branch</button>
+        <button name="action" value="save">Save</button>
+      </form>
+      <a href="/hosts">Manage host access</a>
+    </details>
     <a class="button settings-form" href="/projects/{{.Project.ID}}/variables">Environment variables</a>
   {{end}}
 {{end}}
@@ -493,6 +515,25 @@
           <div class="attempt-body">
             {{if .Summary}}
               <p class="pretext">{{.Summary}}</p>
+            {{end}}
+            {{if and .PublishState (eq .Status "complete")}}
+              <p>GitHub publication · {{.PublishState}} {{.PublishDetail}}</p>
+              {{if .PublishSHA}}<p class="mono">{{.PublishBranch}} · {{.PublishSHA}}</p>{{end}}
+              {{if .ReviewURL}}
+                <details {{if .CopyReviewBody}}open{{end}}>
+                  <summary>PR description</summary>
+                  <textarea readonly rows="12" aria-label="PR description">{{.ReviewBody}}</textarea>
+                  <button type="button" data-copy-review>Copy PR description</button>
+                  {{if .CopyReviewBody}}<p>Copy this description and paste it into the GitHub form. It exceeds the prefill link’s size limit.</p>{{end}}
+                </details>
+                <a class="button" href="{{.ReviewURL}}" target="_blank" rel="noopener noreferrer">Review on GitHub</a>{{end}}
+              {{if eq .PublishState "failed"}}
+                <form method="post" action="/hosts">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="attempt" value="{{.ID}}">
+                  <button name="action" value="git-retry">Retry publication</button>
+                </form>
+              {{end}}
             {{end}}
             {{if .Session}}
               <p class="mono meta">Session {{.Session}}</p>

@@ -236,3 +236,26 @@ if (assistantChat) {
     }
   });
 }
+
+for (const button of document.querySelectorAll("[data-copy-key]")) {
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyKey);
+      button.textContent = "Copied";
+    } catch {
+      button.form.querySelector("input[readonly]").select();
+    }
+  });
+}
+
+for (const button of document.querySelectorAll("[data-copy-review]")) {
+  button.addEventListener("click", async () => {
+    const description = button.parentElement.querySelector("textarea");
+    try {
+      await navigator.clipboard.writeText(description.value);
+      button.textContent = "Copied";
+    } catch {
+      description.select();
+    }
+  });
+}

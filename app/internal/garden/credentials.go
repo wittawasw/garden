@@ -88,6 +88,23 @@ func (s *Store) credential(kind, provider string) (runtimeCredential, error) {
 	if err != nil {
 		return c, err
 	}
+	var sealed sealedCredential
+	if err = json.Unmarshal(data, &sealed); err != nil {
+		return c, err
+	}
+	if len(sealed.Ciphertext) > 0 {
+		box, e := s.credentialCipher(false)
+		if e != nil {
+			return c, e
+		}
+		if len(sealed.Nonce) != box.NonceSize() {
+			return c, errors.New("invalid credential nonce")
+		}
+		data, err = box.Open(nil, sealed.Nonce, sealed.Ciphertext, []byte(kind+"/"+provider))
+		if err != nil {
+			return c, err
+		}
+	}
 	err = json.Unmarshal(data, &c)
 	return c, err
 }
@@ -128,7 +145,17 @@ func (s *Store) saveCredential(kind string, c runtimeCredential) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	writeErr := json.NewEncoder(f).Encode(c)
+	data, err := json.Marshal(c)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	sealed, err := s.sealCredential(kind, c.Provider, data)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	writeErr := json.NewEncoder(f).Encode(sealed)
 	if err = errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return err
 	}

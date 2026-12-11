@@ -26,6 +26,9 @@ type hostClient struct {
 	setup            map[string]string
 	inventory        []hostRuntime
 	checked          time.Time
+	models           []string
+	modelsRefresh    time.Time
+	loginStatus      string
 }
 
 func hostServer(raw string) (string, error) {
@@ -117,7 +120,19 @@ func (c *hostClient) binary(kind string) string {
 	return kind
 }
 func (c *hostClient) home() string { return filepath.Join(c.dir, "codex-home") }
+func (c *hostClient) codexLaunch() runtimeLaunch {
+	return runtimeLaunch{binary: c.binary("codex"), dir: c.dir,
+		env: []string{"CODEX_HOME=" + c.home(), "OPENAI_API_KEY=", "CODEX_API_KEY="}}
+}
+
 func (c *hostClient) report(ctx context.Context, active int64) hostReport {
+	login := c.login.status()
+	if login.Status != c.loginStatus {
+		c.loginStatus = login.Status
+		c.checked = time.Time{}
+		c.modelsRefresh = time.Time{}
+		c.models = nil
+	}
 	if time.Since(c.checked) > 20*time.Second {
 		c.inventory = nil
 		for _, kind := range []string{"codex", "opencode"} {
@@ -130,17 +145,37 @@ func (c *hostClient) report(ctx context.Context, active int64) hostReport {
 			}
 			cancel()
 			if kind == "codex" && rt.Ready {
+				launch := c.codexLaunch()
 				probe, cancel = context.WithTimeout(ctx, 4*time.Second)
-				cmd = exec.CommandContext(probe, c.binary(kind), "login", "status")
-				cmd.Env = append(os.Environ(), "CODEX_HOME="+c.home())
-				rt.Ready = cmd.Run() == nil
+				rt.Ready = launch.command(probe, "login", "status").Run() == nil
 				cancel()
 			}
 			c.inventory = append(c.inventory, rt)
 		}
 		c.checked = time.Now()
 	}
-	return hostReport{Runtimes: c.inventory, Login: c.login.status(), Active: active}
+	for i := range c.inventory {
+		rt := &c.inventory[i]
+		if rt.Kind != "codex" {
+			continue
+		}
+		if !rt.Ready {
+			c.models = nil
+			c.modelsRefresh = time.Time{}
+		} else if active == 0 && !login.Pending && time.Now().After(c.modelsRefresh) {
+			probe, cancel := context.WithTimeout(ctx, 6*time.Second)
+			models, err := codexModels(probe, c.codexLaunch())
+			cancel()
+			if err == nil {
+				c.models = models
+				c.modelsRefresh = time.Now().Add(5 * time.Minute)
+			} else {
+				c.modelsRefresh = time.Now().Add(20 * time.Second)
+			}
+		}
+		rt.Models = c.models
+	}
+	return hostReport{Runtimes: c.inventory, Login: login, Active: active}
 }
 func RunHost(ctx context.Context, dir string, once bool) error {
 	abs, err := filepath.Abs(dir)
@@ -230,10 +265,14 @@ func (c *hostClient) step(ctx context.Context) error {
 			c.setup[reply.Install] = "Installed"
 		}
 		c.checked = time.Time{}
+		if reply.Install == "codex" {
+			c.models = nil
+			c.modelsRefresh = time.Time{}
+		}
 		return nil
 	}
 	if reply.Login {
-		c.login.start(runtimeLaunch{binary: c.binary("codex"), dir: c.dir, env: []string{"CODEX_HOME=" + c.home()}}, "chatgptDeviceCode")
+		c.login.start(c.codexLaunch(), "chatgptDeviceCode")
 	}
 	if reply.Job == nil {
 		return nil
@@ -258,7 +297,7 @@ func (c *hostClient) step(ctx context.Context) error {
 					return
 				}
 				if control.Login {
-					c.login.start(runtimeLaunch{binary: c.binary("codex"), dir: c.dir, env: []string{"CODEX_HOME=" + c.home()}}, "chatgptDeviceCode")
+					c.login.start(c.codexLaunch(), "chatgptDeviceCode")
 				}
 			}
 		}

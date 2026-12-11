@@ -248,18 +248,6 @@ for (const button of document.querySelectorAll("[data-copy-key]")) {
   });
 }
 
-for (const button of document.querySelectorAll("[data-copy-review]")) {
-  button.addEventListener("click", async () => {
-    const description = button.parentElement.querySelector("textarea");
-    try {
-      await navigator.clipboard.writeText(description.value);
-      button.textContent = "Copied";
-    } catch {
-      description.select();
-    }
-  });
-}
-
 for (const button of document.querySelectorAll("[data-copy-host]")) {
   button.addEventListener("click", async () => {
     const field = document.getElementById(button.dataset.copyHost);

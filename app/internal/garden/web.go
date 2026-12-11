@@ -36,7 +36,7 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 		switch status {
 		case "complete":
 			return "Verified"
-		case "blocked":
+		case "blocked", "review-blocked":
 			return "Needs attention"
 		case "interrupted":
 			return "Recovery needed"
@@ -52,6 +52,9 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 			}
 			return strings.ToUpper(status[:1]) + status[1:]
 		}
+	},
+	"attemptActions": func(attempt Attempt, csrf string, configured bool) viewData {
+		return viewData{ReviewAttempt: attempt, CSRF: csrf, GitHubConfigured: configured}
 	},
 	"indexOrNil": func(items []Attempt) *Attempt {
 		if len(items) == 0 {
@@ -72,6 +75,8 @@ var views = template.Must(template.New("garden").Funcs(template.FuncMap{
 }).ParseFS(assets, "templates/*.html"))
 
 type Web struct {
+	github       githubApp
+	githubCreate sync.Mutex
 	s            *Store
 	scheduler    *Scheduler
 	username     string
@@ -95,49 +100,52 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 }
 
 type viewData struct {
-	Hosts                                     []hostView
-	Host                                      hostView
-	Pairing                                   string
-	Chats                                     []assistantOption
-	ChatID                                    int64
-	Turns                                     []assistantTurn
-	Resource                                  resourcePage
-	Provider                                  providerResource
-	ProviderResources                         []providerResource
-	ProviderID                                int64
-	AssistantPrompt                           string
-	AssistantAgentID                          int64
-	AssistantAgentGroups                      []assistantAgentGroup
-	MCPEnabled, AssistantEnabled              bool
-	MCPTools                                  []gardenTool
-	MCPConnections                            []mcpConnection
-	MCPConnection                             mcpConnection
-	SkillView, SkillSource                    string
-	Providers                                 []assistantOption
-	Library                                   []librarySkill
-	Skill                                     librarySkill
-	Variables                                 []projectVariable
-	Page, CSRF, Error, QueueHold, Worktree    string
-	Projects                                  []Project
-	Project                                   Project
-	Intents                                   []Intent
-	Intent                                    Intent
-	Attempts                                  []Attempt
-	Running, Queued, NeedsAttention, Verified int
-	LastOutput                                string
-	Notice                                    string
-	Runtimes                                  []runtimeView
-	Runtime                                   runtimeView
-	AgentEdit                                 agentProfile
-	Agents                                    []agentProfile
-	Models                                    []string
-	Login                                     codexLoginAttempt
-	CodexUsage                                codexUsageView
-	CodexHold                                 *codexHold
-	RegisteredRuntimes                        []Runtime
-	CustomRuntime                             Runtime
-	CodexAttempts, CodexIntents               int
-	ShowCodexUsage                            bool
+	ReviewAttempt                                   Attempt
+	GitHubConfigured                                bool
+	Hosts                                           []hostView
+	HostedRuntimes                                  []resourceRow
+	Host                                            hostView
+	Pairing                                         string
+	Chats                                           []assistantOption
+	ChatID                                          int64
+	Turns                                           []assistantTurn
+	Resource                                        resourcePage
+	Provider                                        providerResource
+	ProviderResources                               []providerResource
+	ProviderID                                      int64
+	AssistantPrompt                                 string
+	AssistantAgentID                                int64
+	AssistantAgentGroups                            []assistantAgentGroup
+	MCPEnabled, AssistantEnabled                    bool
+	MCPTools                                        []gardenTool
+	MCPConnections                                  []mcpConnection
+	MCPConnection                                   mcpConnection
+	SkillView, SkillSource                          string
+	Providers                                       []assistantOption
+	Library                                         []librarySkill
+	Skill                                           librarySkill
+	Variables                                       []projectVariable
+	Page, CSRF, Error, QueueHold, Worktree          string
+	Projects                                        []Project
+	Project                                         Project
+	Intents                                         []Intent
+	Intent                                          Intent
+	Attempts                                        []Attempt
+	Running, Queued, NeedsAttention, Verified, Done int
+	LastOutput                                      string
+	Notice                                          string
+	Runtimes                                        []runtimeView
+	Runtime                                         runtimeView
+	AgentEdit                                       agentProfile
+	Agents                                          []agentProfile
+	Models                                          []string
+	Login                                           codexLoginAttempt
+	CodexUsage                                      codexUsageView
+	CodexHold                                       *codexHold
+	RegisteredRuntimes                              []Runtime
+	CustomRuntime                                   Runtime
+	CodexAttempts, CodexIntents                     int
+	ShowCodexUsage                                  bool
 }
 
 func (d viewData) SettingsSection() string {
@@ -188,6 +196,9 @@ func (w *Web) Register(mux *http.ServeMux) {
 	w.registerProviders(mux)
 	w.registerAgents(mux)
 	w.registerHosts(mux)
+	mux.HandleFunc("GET /runs/{id}/pull-request", w.auth(w.redirectPullRequest))
+	mux.HandleFunc("POST /intents/{id}", w.auth(w.intentPullRequest))
+	mux.HandleFunc("POST /webhooks/github", w.githubWebhook)
 	mux.HandleFunc("GET /skills/library/new", w.auth(w.skillsPage))
 	mux.HandleFunc("GET /skills/{name}/edit", w.auth(w.skillsPage))
 	for _, method := range []string{"GET", "POST"} {
@@ -391,10 +402,12 @@ func (w *Web) dashboard(rw http.ResponseWriter, r *http.Request, csrf string) {
 			d.Running++
 		case "queued":
 			d.Queued++
-		case "blocked", "interrupted", "paused":
+		case "blocked", "review-blocked", "interrupted", "paused":
 			d.NeedsAttention++
 		case "complete":
 			d.Verified++
+		case "done":
+			d.Done++
 		}
 	}
 	w.render(rw, 200, d)
@@ -557,6 +570,14 @@ func (w *Web) saveImage(r *http.Request) (string, error) {
 }
 
 func (w *Web) detail(rw http.ResponseWriter, r *http.Request, csrf string) {
+	w.renderIntent(rw, r, csrf, false)
+}
+
+func (w *Web) intentPullRequest(rw http.ResponseWriter, r *http.Request, csrf string) {
+	w.renderIntent(rw, r, csrf, true)
+}
+
+func (w *Web) renderIntent(rw http.ResponseWriter, r *http.Request, csrf string, updatePR bool) {
 	d, err := w.page("intent", csrf)
 	if err != nil {
 		w.fail(rw, err)
@@ -579,10 +600,32 @@ func (w *Web) detail(rw http.ResponseWriter, r *http.Request, csrf string) {
 		w.fail(rw, err)
 		return
 	}
+	d.GitHubConfigured = w.github.key != nil
+	reviewID := idValue(r.PostForm.Get("attempt"))
+	handled := false
 	for idx := range d.Attempts {
 		a := &d.Attempts[idx]
-		a.prepareReview(r.Context(), d.Intent, w.s.workPath(d.Intent.ID))
+		if !a.canReview() {
+			continue
+		}
+		if a.PRNumber == 0 {
+			a.ReviewTitle = d.Intent.Title
+			a.prepareReview(r.Context(), d.Intent, w.s.workPath(d.Intent.ID))
+		}
+		if updatePR && a.ID == reviewID {
+			handled = true
+			if err = w.updatePullRequest(r, a); err == nil {
+				http.Redirect(rw, r, fmt.Sprintf("/intents/%d#pull-request-%d", d.Intent.ID, a.ID), http.StatusSeeOther)
+				return
+			}
+			a.ReviewError = err.Error()
+		}
 	}
+	if updatePR && !handled {
+		w.fail(rw, sql.ErrNoRows)
+		return
+	}
+
 	if len(d.Attempts) > 0 {
 		d.LastOutput, _ = readTail(w.s.logPath(d.Attempts[0].ID), 48<<10)
 		if _, statErr := os.Stat(filepath.Join(w.s.workPath(d.Intent.ID), ".git")); statErr == nil {

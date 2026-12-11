@@ -13,3 +13,4 @@
 .overmind.sock
 .bundle/
 migrate/.bundle/
+tmp

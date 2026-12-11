@@ -1,15 +1,21 @@
-{{define "agent-runtime-options"}}
-  {{if .Runtimes}}
-    <h2>Choose a runtime</h2>
-    <div class="actions settings-form">
+{{define "agent-runtime-field"}}
+  <label>
+    Runtime
+    <select name="runtime" required>
+      <option value="">Choose a runtime</option>
       {{range .Runtimes}}
-        <a class="button" href="/agents/new?runtime={{.Kind}}">{{.Label}}</a>
+        <option value="{{.Kind}}">{{.Label}} · {{.HostNames}}</option>
       {{end}}
-    </div>
-  {{else}}
-    <p>Register a runtime to create an agent.</p>
-    <a class="button primary settings-form" href="/runtimes">Go to Runtimes</a>
-  {{end}}
+    </select>
+  </label>
+{{end}}
+
+{{define "agent-runtime-setup"}}
+  <p>Register a runtime to create an agent.</p>
+  <a class="button primary settings-form" href="/runtimes">Go to Runtimes</a>
+{{end}}
+
+{{define "agent-provider-link"}}
   <p class="settings-form"><a class="small-link" href="/agents/new/provider">Add provider-backed agent</a></p>
 {{end}}
 
@@ -26,6 +32,13 @@
 
 {{define "agent-fields"}}
   {{$agent := .AgentEdit}}
+  <label>
+    Runtime
+    <input value="{{.Runtime.Label}}" readonly>
+  </label>
+  {{if not $agent.ID}}
+    <a class="small-link" href="/agents/new">Change runtime</a>
+  {{end}}
   <label>
     Name
     <input name="name" value="{{$agent.Name}}" maxlength="120" required>

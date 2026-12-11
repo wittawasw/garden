@@ -44,9 +44,9 @@ func (i Intent) AgentLabel() string {
 }
 
 type Attempt struct {
-	ReviewBody                                                                         string
-	CopyReviewBody                                                                     bool
-	ReviewURL                                                                          string
+	PRNumber, PRMergedAt                                                               int64
+	PRState, PRMergeSHA                                                                string
+	ReviewTitle, ReviewBody, ReviewError                                               string
 	PublishState, PublishRepo, PublishTarget, PublishBranch, PublishSHA, PublishDetail string
 	ID, IntentID, Started, Finished                                                    int64
 	Status, Session, Head, Tree, Diff, Summary                                         string
@@ -91,10 +91,10 @@ func Open(dir string) (*Store, error) {
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns','hosts','host_runtimes','host_pairings','host_projects','host_git_tasks')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns','hosts','host_runtimes','host_pairings','host_projects','host_git_tasks','github_pull_requests')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 20 {
+	if tables != 21 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil
@@ -157,8 +157,8 @@ func (s *Store) projects() ([]Project, error) {
 }
 
 func (s *Store) attempts(id int64) ([]Attempt, error) {
-	rows, err := s.db.Query(`SELECT a.id,intent_id,started,finished,status,session,head,tree,diff,summary,pgid,COALESCE(g.state,''),COALESCE(g.repo,''),COALESCE(g.target,''),COALESCE(g.branch,''),COALESCE(g.sha,''),COALESCE(g.detail,'')
- FROM attempts a LEFT JOIN host_git_tasks g ON g.attempt_id=a.id WHERE intent_id=? ORDER BY a.id DESC`, id)
+	rows, err := s.db.Query(`SELECT a.id,intent_id,started,finished,status,session,head,tree,diff,summary,pgid,COALESCE(g.state,''),COALESCE(g.repo,''),COALESCE(g.target,''),COALESCE(g.branch,''),COALESCE(g.sha,''),COALESCE(g.detail,''),COALESCE(pr.number,0),COALESCE(pr.state,''),COALESCE(pr.merge_sha,''),COALESCE(pr.merged_at,0)
+ FROM attempts a LEFT JOIN host_git_tasks g ON g.attempt_id=a.id LEFT JOIN github_pull_requests pr ON pr.attempt_id=a.id WHERE intent_id=? ORDER BY a.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (s *Store) attempts(id int64) ([]Attempt, error) {
 	var attempts []Attempt
 	for rows.Next() {
 		var a Attempt
-		if err := rows.Scan(&a.ID, &a.IntentID, &a.Started, &a.Finished, &a.Status, &a.Session, &a.Head, &a.Tree, &a.Diff, &a.Summary, &a.PGID, &a.PublishState, &a.PublishRepo, &a.PublishTarget, &a.PublishBranch, &a.PublishSHA, &a.PublishDetail); err != nil {
+		if err := rows.Scan(&a.ID, &a.IntentID, &a.Started, &a.Finished, &a.Status, &a.Session, &a.Head, &a.Tree, &a.Diff, &a.Summary, &a.PGID, &a.PublishState, &a.PublishRepo, &a.PublishTarget, &a.PublishBranch, &a.PublishSHA, &a.PublishDetail, &a.PRNumber, &a.PRState, &a.PRMergeSHA, &a.PRMergedAt); err != nil {
 			return nil, err
 		}
 		attempts = append(attempts, a)

@@ -110,6 +110,9 @@
         {{if eq .Page "agent"}}
           {{template "agent-fields" .}}
         {{end}}
+        {{if eq .Page "agent-runtime"}}
+          {{template "agent-runtime-field" .}}
+        {{end}}
         {{if eq .Page "runtime"}}
           {{template "runtime-fields" .}}
         {{end}}
@@ -140,7 +143,10 @@
         </div>
       </form>
     {{else}}
-      {{template "agent-runtime-options" .}}
+      {{template "agent-runtime-setup" .}}
+    {{end}}
+    {{if eq .Page "agent-runtime"}}
+      {{template "agent-provider-link" .}}
     {{end}}
   </section>
 {{end}}

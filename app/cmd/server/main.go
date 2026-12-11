@@ -53,6 +53,9 @@ func run() error {
 		return err
 	}
 	defer web.Close()
+	if err = web.ConfigureGitHubApp(env("GARDEN_GITHUB_APP_ID", ""), env("GARDEN_GITHUB_INSTALLATION_ID", ""), env("GARDEN_GITHUB_PRIVATE_KEY_FILE", ""), env("GARDEN_GITHUB_WEBHOOK_SECRET", "")); err != nil {
+		return err
+	}
 	if err = os.Unsetenv("GARDEN_PASSWORD"); err != nil {
 		return err
 	}

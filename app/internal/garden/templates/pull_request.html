@@ -1,0 +1,33 @@
+{{define "pull-request-actions"}}
+  {{$a := .ReviewAttempt}}
+  <section class="panel host-section" id="pull-request-{{$a.ID}}" aria-label="Pull request">
+    {{template "error" $a.ReviewError}}
+    {{if $a.PRNumber}}
+      <div class="actions">
+        <a class="button" href="https://github.com/{{$a.PublishRepo}}/pull/{{$a.PRNumber}}">PR #{{$a.PRNumber}} · {{$a.PRState}}</a>
+        <form method="post" action="/intents/{{$a.IntentID}}">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="attempt" value="{{$a.ID}}">
+          {{if eq $a.PRState "Draft"}}<button class="button primary" name="action" value="ready">Mark ready for review</button>{{end}}
+          {{if eq $a.PRState "Open"}}<button class="button primary" name="action" value="merge">Merge into {{$a.PublishTarget}}</button>{{end}}
+          <button class="button" name="action" value="check">Check GitHub status</button>
+        </form>
+      </div>
+      {{if $a.PRMergeSHA}}<p class="help mono">Merge commit {{$a.PRMergeSHA}}</p>{{end}}
+      {{if $a.PRMergedAt}}<p class="help">Merged {{time $a.PRMergedAt}}</p>{{end}}
+    {{else}}
+      <details {{if $a.ReviewError}}open{{end}}>
+        <summary>Preview draft PR</summary>
+        <form class="form settings-form" method="post" action="/intents/{{$a.IntentID}}">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="attempt" value="{{$a.ID}}">
+          <p class="help">{{$a.PublishRepo}} · {{$a.PublishBranch}} → {{$a.PublishTarget}}</p>
+          <label>Title <input name="title" value="{{$a.ReviewTitle}}" required maxlength="256"></label>
+          <label>Description (Markdown) <textarea name="body" rows="12" maxlength="65536">{{$a.ReviewBody}}</textarea></label>
+          {{if not .GitHubConfigured}}<p class="help">Configure a GitHub App to create a draft from Garden.</p>{{end}}
+          <button class="button primary" name="action" value="create" {{if not .GitHubConfigured}}disabled{{end}}>Create draft PR</button>
+        </form>
+      </details>
+    {{end}}
+  </section>
+{{end}}

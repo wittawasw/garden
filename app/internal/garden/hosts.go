@@ -24,6 +24,7 @@ var hostInstallOrigin = regexp.MustCompile(`^https?://[a-zA-Z0-9.:\[\]-]+$`)
 type hostRuntime struct {
 	Kind, Version, SetupStatus, AuthMode string
 	Ready, Enabled                       bool
+	Models                               []string `json:",omitempty"`
 }
 type hostProject struct {
 	ID                                                                int64
@@ -371,7 +372,19 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 				rt.Ready = e == nil
 			}
 		}
-		_, err = tx.Exec("INSERT INTO host_runtimes(host_id,kind,version,ready,setup_status) VALUES(?,?,?,?,?) ON CONFLICT(host_id,kind) DO UPDATE SET version=excluded.version,ready=excluded.ready,setup_status=excluded.setup_status", id, rt.Kind, rt.Version, rt.Ready, rt.SetupStatus)
+		models := make([]string, 0)
+		if rt.Kind == "codex" && rt.Ready {
+			for _, model := range rt.Models {
+				if modelID.MatchString(model) {
+					models = append(models, model)
+				}
+			}
+		}
+		encoded, _ := json.Marshal(models)
+		_, err = tx.Exec(`
+ INSERT INTO host_runtimes(host_id,kind,version,ready,setup_status,models) VALUES(?,?,?,?,?,?)
+ ON CONFLICT(host_id,kind) DO UPDATE SET version=excluded.version,ready=excluded.ready,
+ setup_status=excluded.setup_status,models=excluded.models`, id, rt.Kind, rt.Version, rt.Ready, rt.SetupStatus, string(encoded))
 	}
 	if err == nil && report.Active == 0 && !reply.Login {
 		err = tx.QueryRow("SELECT kind FROM host_runtimes WHERE host_id=? AND install_requested LIMIT 1", id).Scan(&reply.Install)

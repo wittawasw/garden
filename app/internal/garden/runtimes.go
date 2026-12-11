@@ -185,6 +185,12 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 func (s *Store) runtimeModels(ctx context.Context, r agentRuntime) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	if r.Kind == "codex" && r.AuthMode == "chatgpt" {
+		models, err := s.hostCodexModels(ctx)
+		if err != nil || len(models) > 0 {
+			return models, err
+		}
+	}
 	launch, err := s.launch(ctx, r, Project{}, "")
 	if err != nil {
 		return nil, err
@@ -209,4 +215,27 @@ func (s *Store) runtimeModels(ctx context.Context, r agentRuntime) ([]string, er
 	}
 	sort.Strings(models)
 	return models, nil
+}
+
+func (s *Store) hostCodexModels(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+ SELECT DISTINCT model.value
+ FROM host_runtimes rt JOIN hosts h ON h.id=rt.host_id
+ JOIN json_each(rt.models) model
+ WHERE rt.kind='codex' AND rt.ready AND rt.enabled AND NOT h.revoked
+ AND rt.auth_mode IN ('runtime', 'chatgpt')
+ ORDER BY model.value`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var models []string
+	for rows.Next() {
+		var model string
+		if err := rows.Scan(&model); err != nil {
+			return nil, err
+		}
+		models = append(models, model)
+	}
+	return models, rows.Err()
 }

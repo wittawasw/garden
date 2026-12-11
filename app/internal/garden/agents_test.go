@@ -92,15 +92,16 @@ esac
 	request("POST", "/agents/runtimes/opencode", url.Values{
 		"binary": {cli}, "config": {`{"model":"provider/second","plugin":[]}`},
 	}, 303)
-	if location := request("GET", "/agents/new", nil, 303); location != "/agents/new?runtime=opencode" {
-		t.Fatalf("new agent redirected to %q", location)
+	if html := request("GET", "/agents/new", nil, 200); !strings.Contains(html, `<select name="runtime" required>`) ||
+		!strings.Contains(html, `<option value="opencode">OpenCode CLI · Garden server</option>`) || strings.Contains(html, `<option value="codex">`) {
+		t.Fatal("runtime picker should list the configured runtime")
 	}
 	if err := store.saveRuntime(agentRuntime{Kind: "codex", Binary: cli, AuthMode: "chatgpt", Config: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	html := request("GET", "/agents/new", nil, 200)
 	for _, kind := range []string{"codex", "opencode"} {
-		if !strings.Contains(html, `href="/agents/new?runtime=`+kind+`"`) {
+		if !strings.Contains(html, `<option value="`+kind+`">`) {
 			t.Fatalf("runtime picker is missing %s", kind)
 		}
 	}
@@ -122,8 +123,9 @@ esac
 		t.Fatal("incorrect variable display")
 	}
 	request("POST", fmt.Sprintf("/projects/%d/agent-env", projectID), url.Values{"agent_env": {"PROJECT_MODEL"}}, 303)
-	if html := request("GET", "/agents/new?runtime=opencode", nil, 200); !strings.Contains(html, "provider/first") {
-		t.Fatal("agent form did not render the runtime model catalog")
+	if html := request("GET", "/agents/new?runtime=opencode", nil, 200); !strings.Contains(html, "provider/first") ||
+		!strings.Contains(html, `value="OpenCode CLI" readonly`) || !strings.Contains(html, `href="/agents/new">Change runtime</a>`) {
+		t.Fatal("agent form did not identify the selected runtime or render its model catalog")
 	}
 	p := url.Values{"name": {"Reviewer"}, "prompt": {"Original prompt"}, "skills": {"review-skill"}, "managed": {"check-project"}}
 	request("POST", "/agents/new?runtime=opencode", p, 400)

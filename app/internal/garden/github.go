@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -154,7 +153,43 @@ func (w *Web) gitResult(rw http.ResponseWriter, r *http.Request, host int64) {
 		w.fail(rw, err)
 		return
 	}
+	if state == "published" {
+		if err = w.draftAfterPush(r.Context(), host, report.ID); err != nil {
+			_, dbErr := w.s.db.Exec(`UPDATE intents SET status='review-blocked',reason=? WHERE status IN ('complete','review-blocked')
+            AND (SELECT MAX(id) FROM attempts WHERE intent_id=intents.id)=(SELECT attempt_id FROM host_git_tasks WHERE id=? AND host_id=? AND state='published')
+            AND NOT EXISTS(SELECT 1 FROM github_pull_requests WHERE attempt_id=(SELECT attempt_id FROM host_git_tasks WHERE id=?))`,
+				"Draft PR creation needs attention. "+err.Error(), report.ID, host, report.ID)
+			if dbErr != nil {
+				w.fail(rw, dbErr)
+				return
+			}
+		}
+	}
 	rw.WriteHeader(204)
+}
+
+func (w *Web) draftAfterPush(ctx context.Context, host, task int64) error {
+	var intentID, attemptID int64
+	err := w.s.db.QueryRow(`SELECT a.intent_id,a.id FROM host_git_tasks g JOIN attempts a ON a.id=g.attempt_id
+      WHERE g.id=? AND g.host_id=? AND g.state='published' AND g.operation='push'`, task, host).Scan(&intentID, &attemptID)
+	if err != nil {
+		return err
+	}
+	i, err := w.s.intent(intentID)
+	if err != nil {
+		return err
+	}
+	attempts, err := w.s.attempts(intentID)
+	if err != nil {
+		return err
+	}
+	for _, a := range attempts {
+		if a.ID == attemptID && a.canReview() && a.PRNumber == 0 {
+			a.prepareReview(ctx, i, w.s.workPath(intentID))
+			return w.createDraft(ctx, a, i.Title, a.ReviewBody)
+		}
+	}
+	return nil
 }
 func (s *Store) planPublication(host int64, j *hostJob) error {
 	_, err := s.db.Exec(`INSERT INTO host_git_tasks(host_id,project_id,attempt_id,operation,repo,target,state,branch)
@@ -182,15 +217,6 @@ func (a *Attempt) prepareReview(ctx context.Context, intent Intent, worktree str
 	}
 	fmt.Fprintf(&body, "\n## Verification\n\nGarden independently ran the following command in the repository root during attempt %d. It exited successfully, and the verified tree was published as `%s`. To reproduce the check, run it from that commit.\n\n    %s", a.ID, a.PublishSHA, strings.ReplaceAll(intent.Check, "\n", "\n    "))
 	a.ReviewBody = body.String()
-	params := url.Values{"quick_pull": {"1"}, "title": {intent.Title}, "body": {a.ReviewBody}}
-	draft := compare + url.PathEscape(a.PublishTarget) + "..." + a.PublishBranch + "?"
-	a.ReviewURL = draft + params.Encode()
-	// Keep the complete handoff available when it exceeds a conservative request-line budget.
-	if len(a.ReviewURL) > 8000 {
-		a.CopyReviewBody = true
-		params.Set("body", "Paste the full review description from Garden before opening this pull request.")
-		a.ReviewURL = draft + params.Encode()
-	}
 }
 
 func (s *Store) githubAccess(ctx context.Context, h int64, p *hostProject) error {

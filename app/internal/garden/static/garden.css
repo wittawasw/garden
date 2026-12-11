@@ -356,7 +356,7 @@ h3 {
 /* Dashboard metrics */
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   margin: 0 0 1.65rem;
   border: 1px solid var(--line);
   border-radius: .7rem;
@@ -542,7 +542,7 @@ h3 {
 }
 
 .status-running,
-.status-complete {
+.status-done, .status-complete {
   color: var(--green);
   border-color: #365747;
   background: #20352a;
@@ -883,7 +883,7 @@ h3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .metrics div:nth-child(3) {
+  .metrics div:nth-child(odd) {
     border-left: 0;
   }
 

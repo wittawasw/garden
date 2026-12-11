@@ -77,7 +77,7 @@
       <section class="panel host-section">
         <h2>Runtimes</h2>
         {{range .Host.Runtimes}}
-          <form method="post" action="/hosts" class="host-item form">
+          <form id="runtime-{{.Kind}}" method="post" action="/hosts" class="host-item form">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <input type="hidden" name="host" value="{{$host}}">
             <input type="hidden" name="kind" value="{{.Kind}}">
@@ -89,6 +89,9 @@
               <div class="actions">
                 {{if not .Version}}<button class="button" name="action" value="install">Install</button>{{end}}
                 <button class="button" name="action" value="toggle">{{if .Enabled}}Disable{{else}}Enable{{end}}</button>
+                {{if and (eq .Kind "codex") .Enabled .Ready}}
+                  <a class="button" href="/agents">Configure agent model</a>
+                {{end}}
               </div>
             </div>
             {{if .SetupStatus}}<p class="help">{{.SetupStatus}}</p>{{end}}

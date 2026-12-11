@@ -6,10 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,7 +37,22 @@ func TestHostEnrollmentDispatchAndRevocation(t *testing.T) {
 	if EnrollHost(ctx, t.TempDir(), server.URL, token) == nil {
 		t.Fatal("consumed pairing token enrolled a second host")
 	}
-	t.Setenv("GARDEN_CODEX", fakeCLI(t, `case "$1" in --version) echo codex-test ;; login) exit 0 ;; *) printf 'verified\n' > host.txt ;; esac`))
+	t.Setenv("GARDEN_CODEX", fakeCLI(t, `
+case "$1" in
+  --version) echo codex-test ;;
+  login) exit 0 ;;
+  app-server)
+    [ "$CODEX_HOME" = "$PWD/codex-home" ]
+    while IFS= read -r line; do
+      case "$line" in
+        *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+        *'"method":"model/list"'*) echo '{"id":2,"result":{"data":[{"model":"host-model"}]}}' ;;
+      esac
+    done
+    ;;
+  *) printf 'verified\n' > host.txt ;;
+esac
+`))
 	t.Setenv("GARDEN_OPENCODE", filepath.Join(dir, "missing"))
 	poll := func() {
 		t.Helper()
@@ -64,6 +83,7 @@ func TestHostEnrollmentDispatchAndRevocation(t *testing.T) {
 	if err = s.toggleHostRuntime(h, "codex"); err != nil {
 		t.Fatal(err)
 	}
+	assertHostRuntimePages(t, s, h, hosts[0].Name)
 	poll()
 	i, err = s.intent(intent)
 	if err != nil || i.Status != "complete" {
@@ -78,6 +98,65 @@ func TestHostEnrollmentDispatchAndRevocation(t *testing.T) {
 	}
 	if RunHost(ctx, dir, true) == nil {
 		t.Fatal("revoked client retained access")
+	}
+}
+
+func assertHostRuntimePages(t *testing.T, s *Store, hostID int64, hostName string) {
+	t.Helper()
+	if _, err := s.db.Exec("UPDATE ai_runtimes SET binary=? WHERE kind='codex'", filepath.Join(t.TempDir(), "server-codex-missing")); err != nil {
+		t.Fatal(err)
+	}
+	scheduler, err := NewScheduler(s, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err := NewWeb(s, scheduler, "garden", "local-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(web.Close)
+	mux, cookie, csrf := loginTest(t, web)
+	profile, err := scanProfile(s.db.QueryRow("SELECT " + profileFields + " FROM ai_agents WHERE runtime='codex'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("GET", "/runtimes", nil)
+	req.AddCookie(cookie)
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	runtimeURL := "/hosts/" + strconv.FormatInt(hostID, 10) + "#runtime-codex"
+	if res.Code != 200 || !strings.Contains(res.Body.String(), runtimeURL) ||
+		!strings.Contains(res.Body.String(), hostName+" · codex-test") ||
+		!strings.Contains(res.Body.String(), "Garden server · ") {
+		t.Fatalf("runtime list returned HTTP %d without the runtime hosts", res.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/agents/new", nil)
+	req.AddCookie(cookie)
+	res = httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `<option value="codex">Codex CLI · `+template.HTMLEscapeString(hostName)+`</option>`) {
+		t.Fatalf("new agent runtime picker returned HTTP %d without the Codex host", res.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/agents/edit/"+strconv.FormatInt(profile.ID, 10), nil)
+	req.AddCookie(cookie)
+	res = httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `value="host-model"`) {
+		t.Fatalf("host model picker returned HTTP %d without the model", res.Code)
+	}
+
+	fields := url.Values{"csrf": {csrf}, "name": {profile.Name}, "model": {"host-model"}}
+	req = httptest.NewRequest("POST", agentURL(profile.ID), strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	res = httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	saved, err := s.profile(profile.ID)
+	if res.Code != 303 || err != nil || saved.Model != "host-model" {
+		t.Fatalf("host model save returned HTTP %d, model %q, error %v", res.Code, saved.Model, err)
 	}
 }
 func TestHostCredentialStorage(t *testing.T) {

@@ -13,9 +13,9 @@ import (
 
 type runtimeView struct {
 	agentRuntime
-	Label, Status string
-	Registered    bool
-	Credentials   []credentialInfo
+	Label, Status, HostNames string
+	Registered               bool
+	Credentials              []credentialInfo
 }
 
 func (w *Web) registerAgents(mux *http.ServeMux) {
@@ -290,14 +290,19 @@ func (w *Web) newAgentPage(rw http.ResponseWriter, r *http.Request, csrf string)
 		w.fail(rw, err)
 		return
 	}
+	hosts, err := w.s.runtimeHostNames(r.Context())
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
 	for _, runtime := range runtimes {
 		if runtime.Registered {
+			runtime.HostNames = strings.Join(hosts[runtime.Kind], ", ")
+			if runtime.HostNames == "" {
+				runtime.HostNames = "Garden server"
+			}
 			d.Runtimes = append(d.Runtimes, runtime)
 		}
-	}
-	if len(d.Runtimes) == 1 {
-		http.Redirect(rw, r, agentFormURL(agentProfile{Runtime: d.Runtimes[0].Kind}), http.StatusSeeOther)
-		return
 	}
 	w.render(rw, http.StatusOK, d)
 }

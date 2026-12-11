@@ -1,9 +1,33 @@
 package garden
 
 import (
+	"context"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
+
+func (s *Store) runtimeHostNames(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+ SELECT DISTINCT rt.kind,h.name
+ FROM host_runtimes rt JOIN hosts h ON h.id=rt.host_id
+ WHERE rt.enabled AND NOT h.revoked
+ ORDER BY rt.kind,h.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hosts := make(map[string][]string)
+	for rows.Next() {
+		var kind, name string
+		if err := rows.Scan(&kind, &name); err != nil {
+			return nil, err
+		}
+		hosts[kind] = append(hosts[kind], name)
+	}
+	return hosts, rows.Err()
+}
 
 type Runtime struct {
 	ID               string
@@ -45,6 +69,11 @@ func (w *Web) runtimes(rw http.ResponseWriter, r *http.Request, csrf string) {
 		w.fail(rw, err)
 		return
 	}
+	data.HostedRuntimes, err = w.s.hostRuntimeRows()
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
 	err = w.s.db.QueryRowContext(r.Context(), `
  SELECT COUNT(*), COUNT(DISTINCT attempts.intent_id)
  FROM attempts JOIN intents ON intents.id = attempts.intent_id
@@ -60,6 +89,43 @@ func (w *Web) runtimes(rw http.ResponseWriter, r *http.Request, csrf string) {
 		}
 	}
 	w.render(rw, http.StatusOK, data)
+}
+
+func (s *Store) hostRuntimeRows() ([]resourceRow, error) {
+	rows, err := s.db.Query(`
+ SELECT h.id,h.name,h.last_seen>?,rt.kind,rt.version,rt.ready
+ FROM host_runtimes rt JOIN hosts h ON h.id=rt.host_id
+ WHERE rt.enabled AND NOT h.revoked
+ ORDER BY h.name,h.id,rt.kind`, time.Now().Add(-30*time.Second).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runtimes []resourceRow
+	for rows.Next() {
+		var id int64
+		var host, kind, version string
+		var online, ready bool
+		if err := rows.Scan(&id, &host, &online, &kind, &version, &ready); err != nil {
+			return nil, err
+		}
+		details := host
+		if version != "" {
+			details += " · " + version
+		}
+		status := "Ready"
+		switch {
+		case !online:
+			status = "Offline"
+		case version == "":
+			status = "Not installed"
+		case !ready:
+			status = "Unavailable"
+		}
+		url := "/hosts/" + strconv.FormatInt(id, 10) + "#runtime-" + kind
+		runtimes = append(runtimes, resourceRow{runtimeLabel(kind), url, details, status})
+	}
+	return runtimes, rows.Err()
 }
 
 func (w *Web) newRuntime(rw http.ResponseWriter, r *http.Request, csrf string) {

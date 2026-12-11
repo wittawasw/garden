@@ -19,7 +19,7 @@ make run
 
 Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on loopback by default. If exposing it beyond your computer, keep it behind HTTPS. Commands run with your local user's permissions, so register repositories you trust and use acceptance commands you intend to execute.
 
-- Run Garden from the repository root. `make run` starts Overmind with `Procfile`, which builds Garden and runs the Ruby migrations before starting the server. For production, run `make build` followed by `make run-production`; Overmind uses `Procfile.production` to migrate and start the built server. Both read `.env`, and exported variables take precedence. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
+- Run Garden from the repository root. `make run` stops existing development processes for this checkout, builds both binaries, and runs the Ruby migrations before starting both processes through Overmind with `Procfile`. For production, run `make build` followed by `make run-production`; Overmind uses `Procfile.production` to migrate and start the built server. Both read `.env`, and exported variables take precedence. Use `make migrate` to create or migrate `.garden/garden.db` on its own. Garden stores logs, reference images, and worktrees in `.garden/`. Git ignores this directory.
 - Set `GARDEN_DATA_DIR` to use another local directory. Relative paths are resolved from the working directory.
 - `PORT` changes the port. The default is `8080`.
 - `GARDEN_CODEX` and `GARDEN_OPENCODE` set the initial executable paths shown in the runtime form.

@@ -102,6 +102,7 @@ func (w *Web) registerHosts(m *http.ServeMux) {
 		http.NotFound(rw, r)
 	})
 	m.HandleFunc("GET /hosts", w.auth(w.hostsPage))
+	m.HandleFunc("GET /hosts/{id}", w.auth(w.hostsPage))
 	m.HandleFunc("POST /hosts", w.auth(w.hostsPage))
 	m.HandleFunc("POST /host-api/git-result", w.hostAuth(w.gitResult))
 	m.HandleFunc("POST /projects/{id}/github", w.auth(w.projectGithub))
@@ -297,7 +298,11 @@ func (w *Web) hostsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 			return
 		}
 		if d.Pairing == "" {
-			http.Redirect(rw, r, "/hosts", 303)
+			destination := "/hosts"
+			if id != 0 {
+				destination = fmt.Sprintf("/hosts/%d", id)
+			}
+			http.Redirect(rw, r, destination, 303)
 			return
 		}
 	}
@@ -305,6 +310,18 @@ func (w *Web) hostsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 	if err != nil {
 		w.fail(rw, err)
 		return
+	}
+	if raw := r.PathValue("id"); raw != "" {
+		for _, host := range d.Hosts {
+			if host.ID == idValue(raw) {
+				d.Host = host
+				break
+			}
+		}
+		if d.Host.ID == 0 {
+			w.fail(rw, sql.ErrNoRows)
+			return
+		}
 	}
 	w.render(rw, 200, d)
 }

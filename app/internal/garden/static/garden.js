@@ -259,3 +259,15 @@ for (const button of document.querySelectorAll("[data-copy-review]")) {
     }
   });
 }
+
+for (const button of document.querySelectorAll("[data-copy-host]")) {
+  button.addEventListener("click", async () => {
+    const field = document.getElementById(button.dataset.copyHost);
+    try {
+      await navigator.clipboard.writeText(field.value);
+      button.textContent = "Copied";
+    } catch {
+      field.select();
+    }
+  });
+}

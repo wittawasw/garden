@@ -8,6 +8,8 @@ migrate:
 	umask 077 && bundle exec rake db:migrate
 
 run:
+	sh scripts/stop-dev.sh
+	$(MAKE) build migrate
 	overmind start -f Procfile
 
 run-production:

@@ -1126,3 +1126,52 @@ h3 {
     grid-template-columns: 1fr;
   }
 }
+
+.host-stack {
+  display: grid;
+  gap: 1rem;
+}
+
+.host-section {
+  display: grid;
+  gap: .9rem;
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  overflow-wrap: anywhere;
+}
+
+.host-section p,
+.host-section h2,
+.host-section h3 {
+  margin: 0;
+}
+
+.host-section h3 {
+  font-size: 1rem;
+}
+
+.host-item {
+  padding-top: .9rem;
+  border-top: 1px solid var(--line);
+}
+
+.host-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: .65rem 1rem;
+}
+
+.host-row > div {
+  min-width: 0;
+}
+
+.host-options summary {
+  cursor: pointer;
+  font-size: .875rem;
+}
+
+.host-options-body {
+  margin-top: .85rem;
+}

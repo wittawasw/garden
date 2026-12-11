@@ -96,6 +96,7 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 
 type viewData struct {
 	Hosts                                     []hostView
+	Host                                      hostView
 	Pairing                                   string
 	Chats                                     []assistantOption
 	ChatID                                    int64

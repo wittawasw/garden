@@ -20,7 +20,12 @@ func integrateTree(ctx context.Context, project, base, tree string) error {
 		return exec.CommandContext(ctx, "git", append([]string{"-C", project}, args...)...)
 	}
 	root, err := git("rev-parse", "--show-toplevel").Output()
-	if err != nil || strings.TrimSpace(string(root)) != project {
+	if err != nil {
+		return errors.New("the registered project is no longer a Git checkout")
+	}
+	projectInfo, projectErr := os.Stat(project)
+	rootInfo, rootErr := os.Stat(strings.TrimSuffix(string(root), "\n"))
+	if projectErr != nil || rootErr != nil || !os.SameFile(projectInfo, rootInfo) {
 		return errors.New("the registered project is no longer a Git checkout")
 	}
 	if err := git("merge-base", "--is-ancestor", base, "HEAD").Run(); err != nil {

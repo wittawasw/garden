@@ -169,9 +169,9 @@ func mcpStatus(enabled bool) string {
 	return "Disabled"
 }
 
-func agentURL(id int64) string         { return "/agents/" + strconv.FormatInt(id, 10) }
-func providerURL(id int64) string      { return "/settings/providers/" + strconv.FormatInt(id, 10) }
-func customRuntimeURL(id int64) string { return "/runtimes/custom/" + strconv.FormatInt(id, 10) }
+func agentURL(id int64) string          { return "/agents/" + strconv.FormatInt(id, 10) }
+func providerURL(id int64) string       { return "/settings/providers/" + strconv.FormatInt(id, 10) }
+func customRuntimeURL(id string) string { return "/runtimes/custom/" + id }
 
 func agentStatus(agent agentProfile) string {
 	if agent.Archived {

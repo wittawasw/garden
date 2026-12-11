@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -146,12 +147,16 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 func TestIntegrationConflictPreservesCheckoutAndCanBeRetried(t *testing.T) {
 	store, _ := testStore(t)
 	repo := repository(t)
+	registeredPath := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(repo, registeredPath); err != nil {
+		t.Fatal(err)
+	}
 	result := filepath.Join(repo, "result.txt")
 	binaryResult := filepath.Join(repo, "verified.bin")
 	if err := os.WriteFile(result, []byte("owner edit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id := insertIntent(t, store, repo, "Build fixture", "codex", "test -f verified.bin")
+	id := insertIntent(t, store, registeredPath, "Build fixture", "codex", "test -f verified.bin")
 	binary := fakeCLI(t, `
 cat >/dev/null
 printf verified > result.txt
@@ -162,7 +167,7 @@ printf '\000\377' > verified.bin
 		t.Fatal(err)
 	}
 	startScheduler(t, scheduler)
-	if i := waitForIntent(t, store, id, "blocked"); !strings.Contains(i.Reason, "Integration is blocked") {
+	if i := waitForIntent(t, store, id, "blocked"); !strings.Contains(i.Reason, "could not apply the verified changes") {
 		t.Fatalf("unexpected blocker: %s", i.Reason)
 	}
 	if data, err := os.ReadFile(result); err != nil || string(data) != "owner edit" {
@@ -312,6 +317,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	mcpForm := func(name, endpoint string) string {
 		return url.Values{"csrf": {csrf}, "name": {name}, "endpoint": {endpoint}}.Encode()
 	}
+	var runtimeURL string
 	for _, test := range []struct {
 		method, path, body string
 		signedIn           bool
@@ -374,10 +380,10 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		{"GET", "/agents/runtimes/codex", "", true, 200, `name="binary"`},
 		{"POST", "/runtimes", "", true, 403, "Invalid form token"},
 		{"POST", "/runtimes", runtimeForm, true, 303, "/runtimes"},
-		{"GET", "/runtimes", "", true, 200, "Team Runtime"},
-		{"GET", "/runtimes/custom/1", "", true, 200, "/tools/team-runtime"},
-		{"GET", "/runtimes/custom/1/edit", "", true, 200, "Edit Runtime"},
-		{"POST", "/runtimes/custom/1", runtimeForm, true, 303, "/runtimes/custom/1"},
+		{"GET", "/runtimes", "", true, 200, `href="/runtimes/custom/{id}">Team Runtime</a>`},
+		{"GET", "/runtimes/custom/{id}", "", true, 200, "/tools/team-runtime"},
+		{"GET", "/runtimes/custom/{id}/edit", "", true, 200, "Edit Runtime"},
+		{"POST", "/runtimes/custom/{id}", runtimeForm, true, 303, "/runtimes/custom/{id}"},
 		{"POST", "/agents/runtimes/codex", codexForm, true, 303, "/agents/runtimes/codex?saved=runtime"},
 		{"GET", "/runtimes", "", true, 200, "Codex CLI"},
 		{"GET", "/runtimes/new", "", true, 200, `<option value="opencode">OpenCode CLI</option>`},
@@ -389,6 +395,8 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		{"GET", "/intents/new", "", true, 200, "OpenCode CLI"},
 		{"POST", "/intents/1/control", "action=cancel", true, 403, "Invalid form token"},
 	} {
+		test.path = strings.Replace(test.path, "/runtimes/custom/{id}", runtimeURL, 1)
+		test.contains = strings.Replace(test.contains, "/runtimes/custom/{id}", runtimeURL, 1)
 		r := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if test.signedIn {
@@ -396,6 +404,16 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		}
 		result := httptest.NewRecorder()
 		mux.ServeHTTP(result, r)
+		if test.method == "POST" && test.path == "/runtimes" && result.Code == http.StatusSeeOther {
+			var id string
+			if err := store.db.QueryRow("SELECT id FROM runtimes WHERE name='Team Runtime'").Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+				t.Fatalf("expected UUIDv7 runtime ID, got %q", id)
+			}
+			runtimeURL = customRuntimeURL(id)
+		}
 		content := result.Body.String()
 		if test.code == http.StatusSeeOther {
 			content = result.Header().Get("Location")
@@ -430,7 +448,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 				activeResource = "/skills"
 			case "/agents", "/ai-agents", "/agents/new":
 				activeResource = "/agents"
-			case "/runtimes", "/runtimes/new", "/agents/runtime", "/runtimes/codex", "/agents/runtimes/codex", "/runtimes/custom/1", "/runtimes/custom/1/edit":
+			case "/runtimes", "/runtimes/new", "/agents/runtime", "/runtimes/codex", "/agents/runtimes/codex", runtimeURL, runtimeURL + "/edit":
 				activeResource = "/runtimes"
 			}
 			if activeResource != "" && !strings.Contains(markupContent, `href="`+activeResource+`" class="nav-link selected" aria-current="page"`) {
@@ -442,11 +460,11 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 			switch test.path {
 			case "/agents", "/runtimes", "/settings/providers", "/skills", "/settings/mcp":
 				view, markup = "list", `<th scope="col">Name</th><th scope="col">Details</th><th scope="col">Status</th>`
-			case "/runtimes/codex", "/runtimes/custom/1", "/settings/providers/1", "/skills/example", "/settings/mcp/internal":
+			case "/runtimes/codex", runtimeURL, "/settings/providers/1", "/skills/example", "/settings/mcp/internal":
 				view, markup = "details", `<dl class="resource-facts">`
 			case "/runtimes/new", "/agents/runtimes/codex", "/settings/providers/new", "/skills/library/new":
 				view, markup = "new", `class="form resource-form"`
-			case "/runtimes/custom/1/edit", "/settings/providers/1/edit", "/skills/example/edit", "/settings/mcp/internal/edit":
+			case runtimeURL + "/edit", "/settings/providers/1/edit", "/skills/example/edit", "/settings/mcp/internal/edit":
 				view, markup = "edit", `class="form resource-form"`
 			}
 			if view != "" && (!strings.Contains(markupContent, `data-resource-view="`+view+`"`) || !strings.Contains(markupContent, markup)) {

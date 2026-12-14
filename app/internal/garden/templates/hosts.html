@@ -60,37 +60,42 @@
     {{template "host-status" .Host}}
   </header>
   <div class="host-stack">
-    {{if .Host.Active}}
-      <section class="panel host-section">
-        <div class="host-row">
-          <a href="/runs/{{.Host.Active}}/log">Attempt {{.Host.Active}} log</a>
-          <form method="post" action="/hosts">
-            <input type="hidden" name="csrf" value="{{.CSRF}}">
-            <input type="hidden" name="host" value="{{$host}}">
-            <input type="hidden" name="attempt" value="{{.Host.Active}}">
-            <button class="button" name="action" value="interrupt">Interrupt attempt</button>
-          </form>
-        </div>
-      </section>
-    {{end}}
     {{if not .Host.Revoked}}
       <section class="panel host-section">
         <h2>Runtimes</h2>
+        <form method="post" action="/hosts" class="host-item form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="host" value="{{$host}}">
+          <label>Runtime name<input name="name" maxlength="80" required></label>
+          <label>Type<select name="kind"><option value="codex">Codex CLI</option><option value="opencode">OpenCode CLI</option></select></label>
+          <button class="button" name="action" value="add-runtime">Add runtime</button>
+        </form>
         {{range .Host.Runtimes}}
-          <form id="runtime-{{.Kind}}" method="post" action="/hosts" class="host-item form">
+          <form id="runtime-{{if eq .Kind .Name}}{{.Kind}}{{else}}{{.ID}}{{end}}" method="post" action="/hosts" class="host-item form">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <input type="hidden" name="host" value="{{$host}}">
+            <input type="hidden" name="runtime" value="{{.ID}}">
             <input type="hidden" name="kind" value="{{.Kind}}">
             <div class="host-row">
               <div>
-                <h3>{{runtimeLabel .Kind}}</h3>
+                <h3>{{if ne .Name .Kind}}{{.Name}} · {{end}}{{runtimeLabel .Kind}}</h3>
                 <p class="help">{{if .Version}}{{.Version}}{{else}}Not installed{{end}}{{if .Enabled}}{{if .Ready}} · Ready{{else if .Version}} · Unavailable{{end}}{{else}} · Disabled{{end}}</p>
               </div>
               <div class="actions">
-                {{if not .Version}}<button class="button" name="action" value="install">Install</button>{{end}}
+                {{if .Active}}
+                  <input type="hidden" name="attempt" value="{{.Active}}">
+                  <a href="/runs/{{.Active}}/log">Attempt {{.Active}} log</a>
+                  <button class="button" name="action" value="interrupt">Interrupt attempt</button>
+                {{end}}
+                {{if .Operation}}
+                  <button class="button" name="action" value="cancel-install">Cancel</button>
+                {{else if not .Active}}
+                  <button class="button" name="action" value="install">{{if and .SetupStatus (ne .SetupStatus "Installed")}}Retry{{else if .Version}}Reinstall{{else}}Install{{end}}</button>
+                {{end}}
                 <button class="button" name="action" value="toggle">{{if .Enabled}}Disable{{else}}Enable{{end}}</button>
                 {{if and (eq .Kind "codex") .Enabled .Ready}}
                   <a class="button" href="/agents">Configure agent model</a>
+                  <a class="button" href="/agents/codex/usage?runtime={{.ID}}">Codex usage</a>
                 {{end}}
               </div>
             </div>
@@ -110,8 +115,8 @@
                     <button class="button" name="action" value="mode">Save authentication</button>
                     {{if .Version}}<button class="button" name="action" value="login">Sign in to Codex</button>{{end}}
                   </div>
-                  {{if $.Host.LoginStatus}}<p class="help">{{$.Host.LoginStatus}}
-                    {{if $.Host.LoginURL}}<a href="{{$.Host.LoginURL}}" target="_blank" rel="noreferrer">Open OpenAI sign-in</a> <code>{{$.Host.LoginCode}}</code>{{end}}
+                  {{if .LoginStatus}}<p class="help">{{.LoginStatus}}
+                    {{if .LoginURL}}<a href="{{.LoginURL}}" target="_blank" rel="noreferrer">Open OpenAI sign-in</a> <code>{{.LoginCode}}</code>{{end}}
                   </p>{{end}}
                 </div>
               </details>

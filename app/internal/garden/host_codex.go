@@ -26,12 +26,12 @@ func updateHostCodexAccount(tx *sql.Tx, host int64, report hostReport, reply *ho
 		quota = string(raw)
 	}
 	if _, err := tx.Exec(`
- INSERT INTO host_codex_accounts(host_id,quota) VALUES(?,?)
- ON CONFLICT(host_id) DO UPDATE SET quota=excluded.quota`, host, quota); err != nil {
+ INSERT INTO host_codex_accounts(runtime_id,quota) VALUES(?,?)
+ ON CONFLICT(runtime_id) DO UPDATE SET quota=excluded.quota`, host, quota); err != nil {
 		return err
 	}
 	if result := report.Redemption; result != nil && codexResetNotices[result.Outcome] != "" {
-		if _, err := tx.Exec("UPDATE host_codex_accounts SET outcome=? WHERE host_id=? AND request_key=? AND outcome=''", result.Outcome, host, result.Key); err != nil {
+		if _, err := tx.Exec("UPDATE host_codex_accounts SET outcome=? WHERE runtime_id=? AND request_key=? AND outcome=''", result.Outcome, host, result.Key); err != nil {
 			return err
 		}
 	}
@@ -39,7 +39,7 @@ func updateHostCodexAccount(tx *sql.Tx, host int64, report hostReport, reply *ho
 		return nil
 	}
 	var reset hostCodexReset
-	err := tx.QueryRow("SELECT credit_id,request_key FROM host_codex_accounts WHERE host_id=? AND request_key<>'' AND outcome=''", host).Scan(&reset.CreditID, &reset.Key)
+	err := tx.QueryRow("SELECT credit_id,request_key FROM host_codex_accounts WHERE runtime_id=? AND request_key<>'' AND outcome=''", host).Scan(&reset.CreditID, &reset.Key)
 	if err == nil {
 		reply.Reset = &reset
 	} else if errors.Is(err, sql.ErrNoRows) {
@@ -66,14 +66,17 @@ func redeemHostCodexReset(parent context.Context, launch runtimeLaunch, reset ho
 }
 
 func (s *Store) hostCodexAccount(host int64) (int64, codexQuotaResponse, string, error) {
+	return s.runtimeCodexAccount(host, 0)
+}
+func (s *Store) runtimeCodexAccount(host, rid int64) (int64, codexQuotaResponse, string, error) {
 	var quota codexQuotaResponse
 	var raw, outcome string
 	err := s.db.QueryRow(`
- SELECT h.id,c.quota,c.outcome FROM host_codex_accounts c
- JOIN hosts h ON h.id=c.host_id JOIN host_runtimes r ON r.host_id=h.id AND r.kind='codex'
- WHERE (?=0 OR h.id=?) AND NOT h.revoked AND h.last_seen>? AND r.enabled AND r.ready AND c.quota<>''
+ SELECT r.id,c.quota,c.outcome FROM host_codex_accounts c
+ JOIN host_runtimes r ON r.id=c.runtime_id AND r.kind='codex' JOIN hosts h ON h.id=r.host_id
+ WHERE (?=0 OR (h.id=? AND r.name=r.kind)) AND (?=0 OR r.id=?) AND NOT h.revoked AND h.last_seen>? AND r.enabled AND r.ready AND c.quota<>''
  AND COALESCE(NULLIF(r.auth_mode,'runtime'),(SELECT auth_mode FROM ai_runtimes WHERE kind='codex'),'chatgpt')='chatgpt'
- ORDER BY h.id LIMIT 1`, host, host, time.Now().Add(-30*time.Second).Unix()).Scan(&host, &raw, &outcome)
+ ORDER BY h.id,r.id LIMIT 1`, host, host, rid, rid, time.Now().Add(-30*time.Second).Unix()).Scan(&host, &raw, &outcome)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &quota)
 	}

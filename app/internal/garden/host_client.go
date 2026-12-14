@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,9 +20,10 @@ import (
 )
 
 type hostClient struct {
+	root             string
+	instance         hostRuntime
 	dir, server, key string
 	login            codexLogin
-	setup            map[string]string
 	inventory        []hostRuntime
 	checked          time.Time
 	models           []string
@@ -65,6 +65,11 @@ func (c *hostClient) post(ctx context.Context, path, key string, body, out any) 
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 		return hostHTTPError{resp.StatusCode, fmt.Sprintf("Garden %s: %d %s", path, resp.StatusCode, strings.TrimSpace(string(msg)))}
+	}
+	if path == "result" && resp.Header.Get("Garden-Checkout") == "release" {
+		if result, ok := body.(hostOutcome); ok {
+			c.cleanupCheckout(ctx, result.Attempt)
+		}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, 128<<20)).Decode(out)
@@ -120,12 +125,25 @@ func EnrollHost(ctx context.Context, dir, server, token string) error {
 	return privateJSON(path, hostIdentity{server, key})
 }
 func (c *hostClient) binary(kind string) string {
-	if v := os.Getenv("GARDEN_" + strings.ToUpper(kind)); v != "" {
+	if v := os.Getenv("GARDEN_" + strings.ToUpper(kind)); v != "" && (c.instance.ID == 0 || c.instance.Name == kind) {
 		return v
 	}
-	managed := filepath.Join(c.dir, "cli", "bin", kind)
+	managed := filepath.Join(c.dir, "current", "bin", kind)
 	if _, err := os.Stat(managed); err == nil {
 		return managed
+	}
+	managed = filepath.Join(c.dir, "cli", "bin", kind)
+	if _, err := os.Stat(managed); err == nil {
+		return managed
+	}
+	if c.instance.ID != 0 && c.instance.Name != kind {
+		return managed
+	}
+	if kind == "opencode" && c.root != "" {
+		old := filepath.Join(c.root, "cli", "bin", kind)
+		if _, err := os.Stat(old); err == nil {
+			return old
+		}
 	}
 	return kind
 }
@@ -148,7 +166,10 @@ func (c *hostClient) report(ctx context.Context, active int64) hostReport {
 	if time.Since(c.checked) > 20*time.Second {
 		c.inventory = nil
 		for _, kind := range []string{"codex", "opencode"} {
-			rt := hostRuntime{Kind: kind, SetupStatus: c.setup[kind]}
+			if c.instance.ID != 0 && kind != c.instance.Kind {
+				continue
+			}
+			rt := hostRuntime{Kind: kind}
 			probe, cancel := context.WithTimeout(ctx, 4*time.Second)
 			cmd := exec.CommandContext(probe, c.binary(kind), "--version")
 			if b, e := cmd.Output(); e == nil {
@@ -197,7 +218,7 @@ func (c *hostClient) report(ctx context.Context, active int64) hostReport {
 		}
 		rt.Models = c.models
 	}
-	return hostReport{Runtimes: c.inventory, Login: login, Active: active, Quota: c.quota, Redemption: c.redemption}
+	return hostReport{RuntimeID: c.instance.ID, Runtimes: c.inventory, Login: login, Active: active, Quota: c.quota, Redemption: c.redemption}
 }
 func RunHost(ctx context.Context, dir string, once bool) error {
 	abs, err := filepath.Abs(dir)
@@ -227,23 +248,7 @@ func RunHost(ctx context.Context, dir string, once bool) error {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("this host client is already running")
 	}
-	if err = os.MkdirAll(c.home(), 0700); err != nil {
-		return err
-	}
-	for ctx.Err() == nil {
-		err = c.step(ctx)
-		if once {
-			return err
-		}
-		if err != nil {
-			log.Print(err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
-		}
-	}
-	return nil
+	return c.supervise(ctx, once)
 }
 func (c *hostClient) step(ctx context.Context) error {
 	pending := filepath.Join(c.dir, "result.json")
@@ -274,31 +279,7 @@ func (c *hostClient) step(ctx context.Context) error {
 		return c.handleGit(ctx, *reply.Git)
 	}
 	if reply.Install != "" {
-		packages := map[string]string{"codex": "@openai/codex", "opencode": "opencode-ai"}
-		pkg, ok := packages[reply.Install]
-		if !ok {
-			return errors.New("unknown runtime install request")
-		}
-		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(installCtx, "npm", "install", "--global", "--prefix", filepath.Join(c.dir, "cli"), pkg)
-		cmd.Dir = c.dir
-		configureProcessGroup(cmd)
-		if c.setup == nil {
-			c.setup = make(map[string]string)
-		}
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			c.setup[reply.Install] = fmt.Sprintf("Install failed: %v %s", err, clip(string(b), 300))
-		} else {
-			c.setup[reply.Install] = "Installed"
-		}
-		c.checked = time.Time{}
-		if reply.Install == "codex" {
-			c.models = nil
-			c.modelsRefresh = time.Time{}
-		}
-		return nil
+		return c.install(ctx, reply)
 	}
 	if reply.Login {
 		c.login.start(c.codexLaunch(), "chatgptDeviceCode")
@@ -350,7 +331,7 @@ func (c *hostClient) step(ctx context.Context) error {
 	return os.Remove(pending)
 }
 func (c *hostClient) attemptDir(attempt int64) string {
-	return filepath.Join(c.dir, fmt.Sprintf("attempt-%d", attempt))
+	return filepath.Join(c.hostRoot(), fmt.Sprintf("attempt-%d", attempt))
 }
 func (c *hostClient) executeJob(ctx context.Context, j *hostJob, result *hostOutcome) error {
 	root := c.attemptDir(j.Attempt)
@@ -360,16 +341,8 @@ func (c *hostClient) executeJob(ctx context.Context, j *hostJob, result *hostOut
 	}
 	// Keep the checkout for inspection if the process or transfer fails.
 	dir := filepath.Join(root, "checkout")
-	if repo, e := githubRepo(j.Repository); e == nil && repo == j.PublishRepo {
-		_, err = (publishingGit{root, c.deployKey(j.Project, repo)}).run(ctx, "clone", "--no-checkout", "--", "git@github.com:"+repo+".git", dir)
-	} else {
-		_, err = gitOutput(ctx, root, "-c", "protocol.ext.allow=never", "clone", "--no-local", "--no-checkout", "--", j.Repository, dir)
-	}
-	if err != nil {
+	if err = c.checkout(ctx, j, dir); err != nil {
 		return err
-	}
-	if _, err = gitOutput(ctx, dir, "checkout", "--detach", j.Base); err != nil {
-		return fmt.Errorf("checkout starting revision (it must exist in the host repository): %w", err)
 	}
 	if err = applyPatch(ctx, dir, string(j.Patch)); err != nil {
 		return err
@@ -471,6 +444,11 @@ func (c *hostClient) executeJob(ctx context.Context, j *hostJob, result *hostOut
 	}
 	defer launch.close()
 	if rt.Kind == "opencode" {
+		if c.instance.ID != 0 {
+			for _, key := range []string{"DATA", "STATE", "CACHE"} {
+				launch.env = append(launch.env, "XDG_"+key+"_HOME="+filepath.Join(c.dir, strings.ToLower(key)))
+			}
+		}
 		if err := s.installRunSkills(rt.Kind, j.Task.Profile.Pinned); err != nil {
 			return err
 		}

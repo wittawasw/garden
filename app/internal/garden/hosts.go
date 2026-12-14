@@ -22,9 +22,11 @@ import (
 var hostInstallOrigin = regexp.MustCompile(`^https?://[a-zA-Z0-9.:\[\]-]+$`)
 
 type hostRuntime struct {
-	Kind, Version, SetupStatus, AuthMode string
-	Ready, Enabled                       bool
-	Models                               []string `json:",omitempty"`
+	ID, Active                                        int64
+	Name, LoginStatus, LoginURL, LoginCode, Operation string
+	Kind, Version, SetupStatus, AuthMode              string
+	Ready, Enabled                                    bool
+	Models                                            []string `json:",omitempty"`
 }
 type hostProject struct {
 	ID                                                                int64
@@ -39,6 +41,7 @@ type hostView struct {
 	Projects                                         []hostProject
 }
 type hostReport struct {
+	RuntimeID  int64
 	Quota      *codexQuotaResponse
 	Redemption *hostCodexRedemption
 	Output     string
@@ -47,6 +50,7 @@ type hostReport struct {
 	Active     int64
 }
 type hostReply struct {
+	Operation   string
 	Reset       *hostCodexReset
 	Git         *githubTask
 	Login, Stop bool
@@ -111,6 +115,8 @@ func (w *Web) registerHosts(m *http.ServeMux) {
 	m.HandleFunc("POST /host-api/git-result", w.hostAuth(w.gitResult))
 	m.HandleFunc("POST /projects/{id}/github", w.auth(w.projectGithub))
 	m.HandleFunc("POST /host-api/enroll", w.enrollHost)
+	m.HandleFunc("POST /host-api/instances", w.hostAuth(w.instances))
+	m.HandleFunc("POST /host-api/install", w.hostAuth(w.installProgress))
 	m.HandleFunc("POST /host-api/poll", w.hostAuth(w.pollHost))
 	m.HandleFunc("POST /host-api/result", w.hostAuth(w.hostResult))
 }
@@ -185,6 +191,9 @@ func (w *Web) hostAuth(next func(http.ResponseWriter, *http.Request, int64)) htt
 	}
 }
 func (s *Store) listHosts() ([]hostView, error) {
+	if err := s.expireInstalls(); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query("SELECT id,name,platform,last_seen>?,revoked,login_status,login_url,login_code,COALESCE((SELECT id FROM attempts WHERE host_id=hosts.id AND status='running' LIMIT 1),0) FROM hosts ORDER BY id", time.Now().Add(-30*time.Second).Unix())
 	if err != nil {
 		return nil, err
@@ -205,13 +214,13 @@ func (s *Store) listHosts() ([]hostView, error) {
 	}
 	for i := range list {
 		h := &list[i]
-		rows, err = s.db.Query("SELECT kind,version,ready,enabled,setup_status,auth_mode FROM host_runtimes WHERE host_id=? ORDER BY kind", h.ID)
+		rows, err = s.db.Query("SELECT id,name,login_status,login_url,login_code,operation,COALESCE((SELECT id FROM attempts WHERE runtime_id=r.id AND status='running'),0),kind,version,ready,enabled,setup_status,auth_mode FROM host_runtimes r WHERE host_id=? ORDER BY kind,id", h.ID)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var rt hostRuntime
-			if err = rows.Scan(&rt.Kind, &rt.Version, &rt.Ready, &rt.Enabled, &rt.SetupStatus, &rt.AuthMode); err != nil {
+			if err = rows.Scan(&rt.ID, &rt.Name, &rt.LoginStatus, &rt.LoginURL, &rt.LoginCode, &rt.Operation, &rt.Active, &rt.Kind, &rt.Version, &rt.Ready, &rt.Enabled, &rt.SetupStatus, &rt.AuthMode); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -256,6 +265,10 @@ func (w *Web) hostsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 	if r.Method == "POST" {
 		id := idValue(r.FormValue("host"))
 		kind := r.FormValue("kind")
+		rid := idValue(r.FormValue("runtime"))
+		if rid == 0 && kind != "" && r.FormValue("action") != "add-runtime" {
+			_ = w.s.db.QueryRow("SELECT id FROM host_runtimes WHERE host_id=? AND name=?", id, kind).Scan(&rid)
+		}
 		project := idValue(r.FormValue("project"))
 		switch r.FormValue("action") {
 		case "git-key", "git-verify":
@@ -266,22 +279,37 @@ func (w *Web) hostsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 			d.Pairing, err = w.s.issuePairing()
 			d.Notice = hostOrigin(r)
 		case "toggle":
-			err = w.s.toggleHostRuntime(id, kind)
-		case "install":
-			_, err = w.s.db.Exec("UPDATE host_runtimes SET install_requested=1 WHERE host_id=? AND kind=?", id, kind)
+			err = w.s.toggleInstance(id, kind, rid)
+		case "add-runtime":
+			name := strings.TrimSpace(r.FormValue("name"))
+			if name == "" || len(name) > 80 || runtimeLabel(kind) == "" || runtimeLabel(name) != "" {
+				http.Error(rw, "Choose a unique runtime name and type", 400)
+				return
+			}
+			res, e := w.s.db.Exec("INSERT OR IGNORE INTO host_runtimes(host_id,kind,name,version) VALUES(?,?,?,'')", id, kind, name)
+			if e != nil {
+				w.fail(rw, e)
+				return
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				http.Error(rw, "Runtime name already exists", 409)
+				return
+			}
+		case "install", "cancel-install":
+			err = w.s.requestInstall(id, rid, r.FormValue("action") == "cancel-install")
 		case "mode":
 			mode := r.FormValue("mode")
 			if mode != "chatgpt" && mode != "api" && mode != "runtime" {
 				http.Error(rw, "Invalid authentication mode", 400)
 				return
 			}
-			_, err = w.s.db.Exec("UPDATE host_runtimes SET auth_mode=?,ready=0 WHERE host_id=? AND kind='codex'", mode, id)
+			_, err = w.s.db.Exec("UPDATE host_runtimes SET auth_mode=?,ready=0 WHERE host_id=? AND kind='codex' AND id=?", mode, id, rid)
 		case "interrupt":
 			w.hostFinish.Lock()
 			err = w.s.interruptHostAttempt(id, idValue(r.FormValue("attempt")))
 			w.hostFinish.Unlock()
 		case "login":
-			_, err = w.s.db.Exec("UPDATE hosts SET login_requested=1,login_status='Waiting for host',login_url='',login_code='' WHERE id=? AND revoked=0", id)
+			_, err = w.s.db.Exec("UPDATE host_runtimes SET login_requested=1,login_status='Waiting for host',login_url='',login_code='' WHERE host_id=? AND id=? AND kind='codex'", id, rid)
 		case "revoke":
 			_, err = w.s.db.Exec("UPDATE hosts SET revoked=1,login_url='',login_code='' WHERE id=?", id)
 		case "assign":
@@ -307,7 +335,7 @@ func (w *Web) hostsPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 			return
 		}
 		if r.FormValue("action") == "login" {
-			http.Redirect(rw, r, fmt.Sprintf("/hosts/%d/codex-login", id), 303)
+			http.Redirect(rw, r, fmt.Sprintf("/hosts/%d/codex-login?runtime=%d", id, rid), 303)
 			return
 		}
 		if d.Pairing == "" {
@@ -343,8 +371,8 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 	if !decodeHost(rw, r, &report, 256<<10) {
 		return
 	}
-	if len(report.Runtimes) != 2 {
-		http.Error(rw, "Report both runtime types", 400)
+	if (report.RuntimeID == 0 && len(report.Runtimes) != 2) || (report.RuntimeID != 0 && len(report.Runtimes) != 1) {
+		http.Error(rw, "Invalid runtime report", 400)
 		return
 	}
 	u, _ := url.Parse(report.Login.URL)
@@ -359,56 +387,7 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 	}
 	defer tx.Rollback()
 	reply := hostReply{}
-	err = tx.QueryRow("SELECT login_requested FROM hosts WHERE id=?", id).Scan(&reply.Login)
-	if err == nil {
-		_, err = tx.Exec("UPDATE hosts SET last_seen=?,login_requested=0,login_status=?,login_url=?,login_code=? WHERE id=?", time.Now().Unix(), report.Login.Status, report.Login.URL, report.Login.Code, id)
-	}
-	seen := map[string]bool{}
-	for _, rt := range report.Runtimes {
-		if runtimeLabel(rt.Kind) == "" || seen[rt.Kind] {
-			http.Error(rw, "Invalid runtime", 400)
-			return
-		}
-		seen[rt.Kind] = true
-		if err != nil {
-			break
-		}
-		if rt.Kind == "codex" && rt.Version != "" {
-			var api bool
-			if e := tx.QueryRow("SELECT COALESCE((SELECT NULLIF(auth_mode,'runtime') FROM host_runtimes WHERE kind='codex' AND host_id=?),(SELECT auth_mode FROM ai_runtimes WHERE kind='codex'),'chatgpt')='api'", id).Scan(&api); e != nil {
-				err = e
-				break
-			}
-			if api {
-				_, e := w.s.credential("codex", "openai")
-				rt.Ready = e == nil
-			}
-		}
-		models := make([]string, 0)
-		if rt.Kind == "codex" && rt.Ready {
-			for _, model := range rt.Models {
-				if modelID.MatchString(model) {
-					models = append(models, model)
-				}
-			}
-		}
-		encoded, _ := json.Marshal(models)
-		_, err = tx.Exec(`
- INSERT INTO host_runtimes(host_id,kind,version,ready,setup_status,models) VALUES(?,?,?,?,?,?)
- ON CONFLICT(host_id,kind) DO UPDATE SET version=excluded.version,ready=excluded.ready,
- setup_status=excluded.setup_status,models=excluded.models`, id, rt.Kind, rt.Version, rt.Ready, rt.SetupStatus, string(encoded))
-	}
-	if err == nil {
-		err = updateHostCodexAccount(tx, id, report, &reply)
-	}
-	if err == nil && report.Active == 0 && !reply.Login && reply.Reset == nil {
-		err = tx.QueryRow("SELECT kind FROM host_runtimes WHERE host_id=? AND install_requested LIMIT 1", id).Scan(&reply.Install)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		} else if err == nil {
-			_, err = tx.Exec("UPDATE host_runtimes SET install_requested=0,setup_status='Installing' WHERE host_id=? AND kind=?", id, reply.Install)
-		}
-	}
+	err = w.updateInstances(tx, id, report, &reply)
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -418,7 +397,7 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 	}
 	if report.Active != 0 {
 		var status string
-		err = w.s.db.QueryRow("SELECT i.status FROM attempts a JOIN intents i ON i.id=a.intent_id WHERE a.id=? AND a.host_id=? AND a.status='running'", report.Active, id).Scan(&status)
+		err = w.s.db.QueryRow("SELECT i.status FROM attempts a JOIN intents i ON i.id=a.intent_id WHERE a.id=? AND a.host_id=? AND a.status='running' AND (?=0 OR a.runtime_id=?)", report.Active, id, report.RuntimeID, report.RuntimeID).Scan(&status)
 		reply.Stop = err != nil || status != "running"
 		if !reply.Stop && report.Output != "" {
 			if err = os.WriteFile(w.s.logPath(report.Active), []byte(report.Output), 0600); err != nil {
@@ -427,7 +406,9 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 			}
 		}
 	} else if !reply.Login && reply.Install == "" && reply.Reset == nil {
-		reply.Git, err = w.s.nextGit(id)
+		if report.RuntimeID == 0 {
+			reply.Git, err = w.s.nextGit(id)
+		}
 		if err != nil {
 			w.fail(rw, err)
 			return
@@ -438,7 +419,7 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 		}
 		// A client that restarted cannot still own its old subprocess or resume it automatically.
 		var outstanding int64
-		err = w.s.db.QueryRow("SELECT id FROM attempts WHERE host_id=? AND status='running'", id).Scan(&outstanding)
+		err = w.s.db.QueryRow("SELECT id FROM attempts WHERE host_id=? AND status='running' AND (?=0 OR runtime_id=?)", id, report.RuntimeID, report.RuntimeID).Scan(&outstanding)
 		if err == nil {
 			http.Error(rw, fmt.Sprintf("Unresolved host attempt %d; use Interrupt attempt on the Hosts page after inspecting its checkout", outstanding), 409)
 			return
@@ -447,7 +428,7 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 			w.fail(rw, err)
 			return
 		}
-		i, p, a, err := w.s.claimForHost(id)
+		i, p, a, err := w.s.claimRuntime(id, report.RuntimeID)
 		if err == nil {
 			reply.Job, err = w.s.prepareHostJob(r.Context(), id, i, p, a)
 			if err != nil {
@@ -473,6 +454,9 @@ func hostOrigin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 func (s *Store) toggleHostRuntime(id int64, kind string) error {
+	return s.toggleInstance(id, kind, 0)
+}
+func (s *Store) toggleInstance(id int64, kind string, rid int64) error {
 	if runtimeLabel(kind) == "" {
 		return errors.New("invalid runtime")
 	}
@@ -482,7 +466,7 @@ func (s *Store) toggleHostRuntime(id int64, kind string) error {
 	}
 	defer tx.Rollback()
 	var enabled bool
-	err = tx.QueryRow("UPDATE host_runtimes SET enabled=NOT enabled WHERE host_id=? AND kind=? RETURNING enabled", id, kind).Scan(&enabled)
+	err = tx.QueryRow("UPDATE host_runtimes SET enabled=NOT enabled WHERE host_id=? AND kind=? AND ((?=0 AND name=kind) OR id=?) RETURNING enabled", id, kind, rid, rid).Scan(&enabled)
 	if err != nil {
 		return err
 	}
@@ -524,7 +508,7 @@ func (s *Store) interruptHostAttempt(host, attempt int64) error {
 func (w *Web) hostLoginPage(rw http.ResponseWriter, r *http.Request, csrf string) {
 	d, err := w.page("host-login", csrf)
 	if err == nil {
-		err = w.s.db.QueryRow("SELECT login_status,login_url,login_code FROM hosts WHERE id=? AND revoked=0", idValue(r.PathValue("id"))).Scan(&d.Login.Status, &d.Login.URL, &d.Login.Code)
+		err = w.s.db.QueryRow("SELECT login_status,login_url,login_code FROM host_runtimes WHERE host_id=? AND EXISTS(SELECT 1 FROM hosts WHERE id=host_runtimes.host_id AND revoked=0) AND kind='codex' AND id=COALESCE(NULLIF(?,0), (SELECT id FROM host_runtimes WHERE host_id=? AND name='codex'))", idValue(r.PathValue("id")), idValue(r.URL.Query().Get("runtime")), idValue(r.PathValue("id"))).Scan(&d.Login.Status, &d.Login.URL, &d.Login.Code)
 	}
 	if err != nil {
 		w.fail(rw, err)

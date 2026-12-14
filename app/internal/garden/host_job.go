@@ -110,8 +110,8 @@ func (s *Store) prepareHostJob(ctx context.Context, host int64, i Intent, p Proj
 		return nil, err
 	}
 	// Sessions belong to one CLI installation.
-	var lastHost sql.NullInt64
-	if err = s.db.QueryRow("SELECT host_id FROM attempts WHERE intent_id=? AND id<? ORDER BY id DESC LIMIT 1", i.ID, a.ID).Scan(&lastHost); err == nil && lastHost.Valid && lastHost.Int64 == host {
+	var sameRuntime sql.NullInt64
+	if err = s.db.QueryRow("SELECT runtime_id=(SELECT runtime_id FROM attempts WHERE id=?) FROM attempts WHERE intent_id=? AND id<? ORDER BY id DESC LIMIT 1", a.ID, i.ID, a.ID).Scan(&sameRuntime); err == nil && sameRuntime.Valid && sameRuntime.Int64 == 1 {
 		j.Session = a.Session
 	}
 	j.Runtime, err = s.runtime(i.Agent)
@@ -119,7 +119,7 @@ func (s *Store) prepareHostJob(ctx context.Context, host int64, i Intent, p Proj
 		return nil, err
 	}
 	var mode string
-	if err = s.db.QueryRow("SELECT auth_mode FROM host_runtimes WHERE host_id=? AND kind=?", host, i.Agent).Scan(&mode); err != nil {
+	if err = s.db.QueryRow("SELECT auth_mode FROM host_runtimes WHERE id=(SELECT runtime_id FROM attempts WHERE id=?)", a.ID).Scan(&mode); err != nil {
 		return nil, err
 	}
 	if mode != "runtime" {
@@ -161,11 +161,11 @@ func (s *Store) prepareHostJob(ctx context.Context, host int64, i Intent, p Proj
 		}
 	}
 	if i.Agent == "codex" && j.Runtime.AuthMode == "chatgpt" {
-		hold, err := s.codexQuotaHold()
+		err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM codex_quota_holds WHERE runtime='codex' AND runtime_id IN (0,(SELECT runtime_id FROM attempts WHERE id=?)))", a.ID).Scan(&j.RecheckQuota)
 		if err != nil {
 			return nil, err
 		}
-		j.RecheckQuota = hold != nil
+
 	}
 	if i.Agent == "codex" && j.Runtime.AuthMode == "api" {
 		c, e := s.credential("codex", "openai")
@@ -240,7 +240,7 @@ func (w *Web) hostResult(rw http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if status != "running" {
-		rw.WriteHeader(204)
+		w.confirmResult(rw, result.Attempt)
 		return
 	}
 	i, err := w.s.intent(a.IntentID)
@@ -357,6 +357,15 @@ func (w *Web) hostResult(rw http.ResponseWriter, r *http.Request, id int64) {
 	if err != nil {
 		w.fail(rw, err)
 		return
+	}
+	w.confirmResult(rw, result.Attempt)
+}
+
+func (w *Web) confirmResult(rw http.ResponseWriter, attempt int64) {
+	var release bool
+	err := w.s.db.QueryRow(`SELECT status='complete' AND NOT EXISTS(SELECT 1 FROM host_git_tasks WHERE attempt_id=? AND state NOT IN ('published','unchanged')) FROM attempts WHERE id=?`, attempt, attempt).Scan(&release)
+	if err == nil && release {
+		rw.Header().Set("Garden-Checkout", "release")
 	}
 	rw.WriteHeader(204)
 }

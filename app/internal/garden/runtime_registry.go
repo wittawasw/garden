@@ -93,7 +93,7 @@ func (w *Web) runtimes(rw http.ResponseWriter, r *http.Request, csrf string) {
 
 func (s *Store) hostRuntimeRows() ([]resourceRow, error) {
 	rows, err := s.db.Query(`
- SELECT h.id,h.name,h.last_seen>?,rt.kind,rt.version,rt.ready
+ SELECT h.id,h.name,h.last_seen>?,rt.kind,rt.version,rt.ready,rt.id,rt.name
  FROM host_runtimes rt JOIN hosts h ON h.id=rt.host_id
  WHERE rt.enabled AND NOT h.revoked
  ORDER BY h.name,h.id,rt.kind`, time.Now().Add(-30*time.Second).Unix())
@@ -103,10 +103,10 @@ func (s *Store) hostRuntimeRows() ([]resourceRow, error) {
 	defer rows.Close()
 	var runtimes []resourceRow
 	for rows.Next() {
-		var id int64
-		var host, kind, version string
+		var id, rid int64
+		var host, kind, version, name string
 		var online, ready bool
-		if err := rows.Scan(&id, &host, &online, &kind, &version, &ready); err != nil {
+		if err := rows.Scan(&id, &host, &online, &kind, &version, &ready, &rid, &name); err != nil {
 			return nil, err
 		}
 		details := host
@@ -123,7 +123,12 @@ func (s *Store) hostRuntimeRows() ([]resourceRow, error) {
 			status = "Unavailable"
 		}
 		url := "/hosts/" + strconv.FormatInt(id, 10) + "#runtime-" + kind
-		runtimes = append(runtimes, resourceRow{runtimeLabel(kind), url, details, status})
+		label := runtimeLabel(kind)
+		if name != kind {
+			label = name + " · " + label
+			url = "/hosts/" + strconv.FormatInt(id, 10) + "#runtime-" + strconv.FormatInt(rid, 10)
+		}
+		runtimes = append(runtimes, resourceRow{label, url, details, status})
 	}
 	return runtimes, rows.Err()
 }

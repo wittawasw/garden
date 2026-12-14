@@ -15,7 +15,7 @@ import (
 type codexUsageView struct {
 	RedemptionNotice             string
 	RedemptionNonce              string
-	HostID                       int64
+	RuntimeID                    int64
 	BankedResetDetails           []codexBankedReset
 	BankedResetDetailsIncomplete bool
 	BankedResets                 *int
@@ -41,7 +41,7 @@ func (w *Web) codexUsagePage(rw http.ResponseWriter, r *http.Request, csrf strin
 	for _, day := range usage.Days {
 		usage.PeakTokens = max(usage.PeakTokens, day.Tokens)
 	}
-	host, quota, outcome, err := w.s.hostCodexAccount(idValue(r.URL.Query().Get("host")))
+	host, quota, outcome, err := w.s.runtimeCodexAccount(idValue(r.URL.Query().Get("host")), idValue(r.URL.Query().Get("runtime")))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		usage.QuotaNotice = "ChatGPT quota is available from an online host signed in to Codex."
@@ -49,7 +49,7 @@ func (w *Web) codexUsagePage(rw http.ResponseWriter, r *http.Request, csrf strin
 		w.fail(rw, err)
 		return
 	default:
-		usage.HostID = host
+		usage.RuntimeID = host
 		usage.Buckets = quota.buckets()
 		usage.RedemptionNotice = codexResetNotices[outcome]
 		if r.URL.Query().Get("redemption") == "pending" && outcome == "" {
@@ -86,8 +86,9 @@ func (w *Web) redeemCodexReset(rw http.ResponseWriter, r *http.Request, _ string
 		return
 	}
 	host := idValue(r.PostForm.Get("host"))
-	_, quota, _, err := w.s.hostCodexAccount(host)
-	if host == 0 || errors.Is(err, sql.ErrNoRows) {
+	rid := idValue(r.PostForm.Get("runtime"))
+	runtimeID, quota, _, err := w.s.runtimeCodexAccount(host, rid)
+	if (host == 0 && rid == 0) || errors.Is(err, sql.ErrNoRows) {
 		http.Error(rw, "The Codex host is unavailable", http.StatusConflict)
 		return
 	}
@@ -103,12 +104,16 @@ func (w *Web) redeemCodexReset(rw http.ResponseWriter, r *http.Request, _ string
 	}
 	key := hashToken("codex-reset:" + string(nonce) + creditID)
 	_, err = w.s.db.Exec(`UPDATE host_codex_accounts SET credit_id=?,request_key=?,outcome=''
- WHERE host_id=? AND request_key<>? AND (request_key='' OR outcome<>'')`, creditID, key, host, key)
+ WHERE runtime_id=? AND request_key<>? AND (request_key='' OR outcome<>'')`, creditID, key, runtimeID, key)
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
-	http.Redirect(rw, r, fmt.Sprintf("/agents/codex/usage?host=%d&redemption=pending", host), http.StatusSeeOther)
+	destination := fmt.Sprintf("/agents/codex/usage?host=%d&redemption=pending", host)
+	if rid != 0 {
+		destination = fmt.Sprintf("/agents/codex/usage?runtime=%d&redemption=pending", rid)
+	}
+	http.Redirect(rw, r, destination, http.StatusSeeOther)
 }
 
 func (w *Web) releaseCodexQuota(rw http.ResponseWriter, r *http.Request, _ string) {

@@ -17,7 +17,7 @@ const githubHostKey = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzr
 
 func shellArg(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 func (c *hostClient) deployKey(project int64, repo string) string {
-	return filepath.Join(c.dir, "deploy-keys", strconv.FormatInt(project, 10), repo, "id_ed25519")
+	return filepath.Join(c.hostRoot(), "deploy-keys", strconv.FormatInt(project, 10), repo, "id_ed25519")
 }
 func ensureDeployKey(ctx context.Context, path, repo string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -153,7 +153,10 @@ func (c *hostClient) runGitTask(ctx context.Context, t githubTask) (githubResult
 		if _, err = g.run(ctx, "init", "--bare"); err != nil {
 			return r, err
 		}
-		objects := filepath.Join(root, "checkout", ".git", "objects") + "\n"
+		objects, e := gitOutput(ctx, filepath.Join(root, "checkout"), "rev-parse", "--path-format=absolute", "--git-path", "objects")
+		if e != nil {
+			return r, e
+		}
 		if err = os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(objects), 0600); err != nil {
 			return r, err
 		}
@@ -178,6 +181,16 @@ func (c *hostClient) runGitTask(ctx context.Context, t githubTask) (githubResult
 		if !gitSHA.MatchString(t.SHA) {
 			return r, errors.New("missing recorded commit")
 		}
+		target, e := g.remoteSHA(ctx, remote, "refs/heads/"+t.Target)
+		if e != nil {
+			return r, e
+		}
+		if target != t.Base {
+			existing, e := g.remoteSHA(ctx, remote, "refs/heads/"+t.Branch)
+			if e != nil || existing != t.SHA {
+				return r, errors.New("target branch changed since checkout")
+			}
+		}
 		err = g.createBranch(ctx, remote, "refs/heads/"+t.Branch, t.SHA)
 		if err == nil {
 			r.Detail = "Remote commit verified"
@@ -195,5 +208,11 @@ func (c *hostClient) handleGit(ctx context.Context, t githubTask) error {
 		r.Failed = true
 		r.Detail = strings.TrimSpace(r.Detail + " " + err.Error())
 	}
-	return c.post(ctx, "git-result", c.key, r, nil)
+	if err := c.post(ctx, "git-result", c.key, r, nil); err != nil {
+		return err
+	}
+	if !r.Failed && t.Operation == "push" {
+		c.cleanupCheckout(ctx, t.Attempt)
+	}
+	return nil
 }

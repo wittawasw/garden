@@ -33,6 +33,10 @@ Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on lo
 - `PORT` changes the port. The default is `8080`.
 - Set `GARDEN_CODEX` or `GARDEN_OPENCODE` in the host service environment to override the CLI executable on that host.
 
+## Database migrations
+
+Keep each migration short and focused. Prefer the Rails migration DSL. Use raw SQL when it makes a data change clearer or more efficient. Verify both migration and rollback with populated data.
+
 ## Set up AI agents
 
 1. Open **Menu → Settings → Runtimes → New Runtime** and choose the CLI you want to set up. For Codex subscription access, select **Sign in with ChatGPT** as the authentication method and complete device sign-in from the paired host’s page.
@@ -43,13 +47,13 @@ Open http://127.0.0.1:8080. Passwords must be 8–72 bytes. Garden listens on lo
 
 Garden stores managed credential values in owner-only files under its data directory. The web UI shows only credential status.
 
-**Codex Usage** on the **Runtimes** page shows ChatGPT quota windows and 30 days of token usage recorded by Garden from completed Codex turns. When Codex reaches quota, Garden holds the Codex queue and preserves the worktree, session, and remaining attempt budget. Garden rechecks quota before resuming after a reported reset. For holds that require manual release, use **Release Codex queue** after restoring quota.
+**Codex Usage** on the **Runtimes** page shows ChatGPT quota windows and 30 days of token usage recorded by Garden from completed Codex turns. When Codex reaches quota, Garden pauses scheduling on that Codex instance and preserves the worktree, session, and remaining attempt budget. Garden rechecks quota before resuming after a reported reset. For holds that require manual release, use **Release Codex queue** after restoring quota.
 
 ## Run an intent
 
 1. Use **Choose folder** to register a local Git repository with an initial commit. On Linux, the desktop dialog requires Zenity or KDialog.
 2. Enter an outcome, constraints, a check command such as `go test ./...`, a named agent, and an attempt limit. Attach an image if useful. The model, prompt, and skill selection are saved when the intent is queued so retries use the same agent settings.
-3. Save a draft or queue the intent. Garden creates a detached worktree from the project's HEAD. It serializes runs and preserves each worktree across attempts.
+3. Save a draft or queue the intent. Garden creates a detached worktree from the project's HEAD. It preserves each intent’s server worktree across attempts.
 4. Watch output and review the saved checkpoint, acceptance result, Git diff, and checked tree. A successful check applies the verified changes to the registered project checkout without staging or committing them. Garden keeps the intent worktree for review. If checkout changes conflict, resolve them in the project and select **Retry integration** to apply the same verified changes.
 
 Garden backs off before retrying and pauses on stalled work, an explicit agent blocker, or an exhausted budget. Hosts continue active jobs during a server outage and retry delivery of saved results when the server returns. If a host itself stops during an attempt, inspect its checkout and confirm its processes have stopped before choosing **Interrupt attempt** on the host page. Each captured tree is retained under a local Git ref in `refs/garden/snapshots/`.
@@ -78,13 +82,13 @@ Enroll the development host once using a pairing token from Settings → Hosts. 
 
 Enrollment reads one line from stdin, including piped input. Keep the private client directory across restarts. A host uses a revocable bearer credential over HTTPS (HTTP is permitted on loopback). Garden stores only the token digests. Host access grants execution of project code under the client OS account.
 
-In Hosts, enable a runtime and assign a project. Use a local repository path for same-machine testing or a Git SSH URL accessible with the host account's key. The starting commit in Garden's project must be available in that repository. The client checks out an isolated clone per attempt. Set an optional setup command on the project assignment to install dependencies before each run. For Codex subscription access choose “Sign in to Codex”, refresh Hosts, then open the displayed OpenAI link and enter the code. The client's private Codex home retains the session. For API credentials, use Garden's runtime credential settings. Project variables and selected provider credentials travel with the assigned attempt. Provider keys are used by a temporary loopback proxy on the host.
+In Hosts, enable a runtime and assign a project. Use a local repository path for same-machine testing or a Git SSH URL accessible with the host account's key. The starting commit in Garden's project must be available in that repository. The client shares a bare repository cache per project and creates a separate branch and worktree for every attempt. Set an optional setup command on the project assignment to install dependencies before each run. For Codex subscription access choose “Sign in to Codex”, refresh Hosts, then open the displayed OpenAI link and enter the code. The client's private Codex home retains the session. For API credentials, use Garden's runtime credential settings. Project variables and selected provider credentials travel with the assigned attempt. Provider keys are used by a temporary loopback proxy on the host.
 
-Queue an intent using the enabled agent. Jobs wait for an enabled, ready runtime on an assigned host. Assign each project in Hosts before running its jobs. Garden keeps its existing one-attempt queue. Acceptance runs on the host. Garden records the returned patch and applies verified changes to its project checkout. Host attempt checkouts and logs remain under the client data directory. The client automatically retries delivery of a saved result.
+Queue an intent using the enabled agent. Jobs wait for an enabled, ready runtime on an assigned host. Assign each project in Hosts before running its jobs. Each runtime handles one attempt at a time. Multiple instances can run concurrently on the same project. Acceptance runs on the host. Garden records the returned patch and applies verified changes to its project checkout. The client keeps logs and unsuccessful checkouts. It removes successful worktrees after Garden confirms integration or publication. The client automatically retries delivery of a saved result.
 
-Inspect the current database with `sqlite3 .garden/garden.db`. Tables `hosts`, `host_runtimes`, and `host_projects` contain enrollment, capability, and assignment records. Join `attempts.host_id` to `hosts.id` for execution history.
+Inspect the current database with `sqlite3 .garden/garden.db`. Tables `hosts`, `host_runtimes`, and `host_projects` contain enrollment, capability, and assignment records. Join `attempts.host_id` to `hosts.id` and `attempts.runtime_id` to `host_runtimes.id` for execution history.
 
-On the host page, Install uses npm to install the selected CLI under the client data directory. Node and npm must already be on the service account’s PATH. The client also detects existing CLI installations. Codex authentication can be selected separately on each host. Newly saved runtime provider credentials are encrypted with the private `credential.key` in Garden’s data directory. Keep that file with backups. Previously saved credentials remain readable and are encrypted when saved again.
+On the host page, use Add runtime to create a named instance, then Install and Enable. Install uses npm in a private directory for that instance. You can cancel, retry or reinstall independently. An install times out after five minutes or 30 seconds without a heartbeat. Garden retries transient network failures up to three times. Node and npm must already be on the service account’s PATH. Default instances also detect existing CLI installations. Each Codex instance has its own sign-in and authentication mode. Newly saved runtime provider credentials are encrypted with the private `credential.key` in Garden’s data directory. Keep that file with backups. Previously saved credentials remain readable and are encrypted when saved again.
 
 ### Publish verified host attempts to GitHub
 

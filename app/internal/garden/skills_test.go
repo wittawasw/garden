@@ -96,13 +96,12 @@ func TestScopedVariablesReachRuntimeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"codex", "opencode"} {
-		r := agentRuntime{Kind: kind, Binary: cli, Config: "{}", AuthMode: "chatgpt"}
-		l, err := s.launch(context.Background(), r, p, "")
+		env, err := s.runtimeVariables(p, kind)
 		if err != nil {
 			t.Fatal(err)
 		}
+		l := runtimeLaunch{binary: cli, dir: repo, env: env}
 		out, err := l.command(context.Background()).Output()
-		l.close()
 		if err != nil {
 			t.Fatal(err)
 		}

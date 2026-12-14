@@ -39,12 +39,15 @@ type hostView struct {
 	Projects                                         []hostProject
 }
 type hostReport struct {
-	Output   string
-	Runtimes []hostRuntime
-	Login    codexLoginAttempt
-	Active   int64
+	Quota      *codexQuotaResponse
+	Redemption *hostCodexRedemption
+	Output     string
+	Runtimes   []hostRuntime
+	Login      codexLoginAttempt
+	Active     int64
 }
 type hostReply struct {
+	Reset       *hostCodexReset
 	Git         *githubTask
 	Login, Stop bool
 	Install     string
@@ -165,8 +168,17 @@ func (w *Web) hostAuth(next func(http.ResponseWriter, *http.Request, int64)) htt
 	return func(rw http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var id int64
-		if !ok || w.s.db.QueryRow("SELECT id FROM hosts WHERE identity=? AND revoked=0", hashToken(key)).Scan(&id) != nil {
+		if !ok {
+			http.Error(rw, "Host authorization rejected", http.StatusUnauthorized)
+			return
+		}
+		err := w.s.db.QueryRow("SELECT id FROM hosts WHERE identity=? AND revoked=0", hashToken(key)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(rw, "Host authorization rejected", 401)
+			return
+		}
+		if err != nil {
+			w.fail(rw, err)
 			return
 		}
 		next(rw, r, id)
@@ -386,7 +398,10 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
  ON CONFLICT(host_id,kind) DO UPDATE SET version=excluded.version,ready=excluded.ready,
  setup_status=excluded.setup_status,models=excluded.models`, id, rt.Kind, rt.Version, rt.Ready, rt.SetupStatus, string(encoded))
 	}
-	if err == nil && report.Active == 0 && !reply.Login {
+	if err == nil {
+		err = updateHostCodexAccount(tx, id, report, &reply)
+	}
+	if err == nil && report.Active == 0 && !reply.Login && reply.Reset == nil {
 		err = tx.QueryRow("SELECT kind FROM host_runtimes WHERE host_id=? AND install_requested LIMIT 1", id).Scan(&reply.Install)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
@@ -411,7 +426,7 @@ func (w *Web) pollHost(rw http.ResponseWriter, r *http.Request, id int64) {
 				return
 			}
 		}
-	} else if !reply.Login && reply.Install == "" {
+	} else if !reply.Login && reply.Install == "" && reply.Reset == nil {
 		reply.Git, err = w.s.nextGit(id)
 		if err != nil {
 			w.fail(rw, err)

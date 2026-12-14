@@ -45,12 +45,10 @@
   </label>
   <label>
     Model
-    <select name="model" required>
-      <option value="">Select a model</option>
-      {{range .Models}}
-        <option value="{{.}}" {{if eq . $agent.Model}}selected{{end}}>{{.}}</option>
-      {{end}}
-    </select>
+    <input name="model" value="{{$agent.Model}}" list="runtime-models" maxlength="240" required>
+    <datalist id="runtime-models">
+      {{range .Models}}<option value="{{.}}">{{end}}
+    </datalist>
   </label>
   <label>
     Custom prompt
@@ -78,11 +76,6 @@
 
 {{define "runtime-fields"}}
   {{$runtime := .Runtime}}
-  <label>
-    CLI executable
-    <input class="mono" name="binary" value="{{$runtime.Binary}}" required>
-    <span class="help">Use a command on PATH or an absolute executable path.</span>
-  </label>
   {{if eq $runtime.Kind "codex"}}
     <label>
       Authentication
@@ -104,68 +97,43 @@
   {{$runtime := .Runtime}}
   {{if $runtime.Registered}}
     {{if and (eq $runtime.Kind "codex") (eq $runtime.AuthMode "chatgpt")}}
+      <p><a href="/hosts">Manage Codex sign-in on Hosts</a></p>
+    {{else}}
       <section class="panel form-panel attempt-panel">
-        <h2>ChatGPT sign-in</h2>
-        <p class="help">{{$runtime.Status}}</p>
-        {{if .Login.Status}}
-          <div
-            class="settings-form"
-            data-codex-sign-in="/agents/runtimes/codex/sign-in"
-            data-pending="{{.Login.Pending}}"
-          >
-            <p data-sign-in-status role="status">{{.Login.Status}}</p>
-            <a
-              data-sign-in-link
-              class="small-link"
-              {{if .Login.URL}}href="{{.Login.URL}}"{{else}}hidden{{end}}
-              target="_blank"
-              rel="noopener noreferrer"
-            >Continue in browser</a>
-            <p data-sign-in-code class="mono" {{if not .Login.Code}}hidden{{end}}>{{.Login.Code}}</p>
-          </div>
+        <h2>{{if eq $runtime.Kind "codex"}}OpenAI API key{{else}}Provider credentials{{end}}</h2>
+        {{range $runtime.Credentials}}
+          <p class="help"><strong>{{.Provider}}</strong> · Saved {{time .Updated}}</p>
+        {{else}}
+          <p class="help">No credentials saved.</p>
         {{end}}
-        <form method="post" action="/agents/runtimes/codex/sign-in" class="actions settings-form">
+        <form class="form settings-form" method="post" action="/agents/runtimes/{{$runtime.Kind}}/credentials">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <button class="button primary" name="flow" value="browser">{{if eq $runtime.Status "Signed in"}}Sign in again{{else}}Sign in with ChatGPT{{end}}</button>
-          <button class="button" name="flow" value="device">Use device code</button>
-          <a class="button" href="/agents/runtimes/codex">Refresh status</a>
+          {{if eq $runtime.Kind "opencode"}}
+            <div class="form-grid">
+              <label>
+                Provider ID
+                <input name="provider" class="mono" placeholder="anthropic" maxlength="128" required>
+              </label>
+              <label>
+                Authentication header
+                <select name="header">
+                  <option value="bearer">Bearer token</option>
+                  <option value="x-api-key">X-API-Key</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              API base URL
+              <input name="endpoint" type="url" class="mono" placeholder="https://api.anthropic.com/v1" required>
+            </label>
+          {{end}}
+          <label>
+            New key or token
+            <input type="password" name="secret" maxlength="4096" autocomplete="new-password" required>
+          </label>
+          <button class="button" type="submit">Save credential</button>
         </form>
       </section>
     {{end}}
-    <section class="panel form-panel attempt-panel">
-      <h2>{{if eq $runtime.Kind "codex"}}OpenAI API key{{else}}Provider credentials{{end}}</h2>
-      {{range $runtime.Credentials}}
-        <p class="help"><strong>{{.Provider}}</strong> · Saved {{time .Updated}}</p>
-      {{else}}
-        <p class="help">No credentials saved.</p>
-      {{end}}
-      <form class="form settings-form" method="post" action="/agents/runtimes/{{$runtime.Kind}}/credentials">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        {{if eq $runtime.Kind "opencode"}}
-          <div class="form-grid">
-            <label>
-              Provider ID
-              <input name="provider" class="mono" placeholder="anthropic" maxlength="128" required>
-            </label>
-            <label>
-              Authentication header
-              <select name="header">
-                <option value="bearer">Bearer token</option>
-                <option value="x-api-key">X-API-Key</option>
-              </select>
-            </label>
-          </div>
-          <label>
-            API base URL
-            <input name="endpoint" type="url" class="mono" placeholder="https://api.anthropic.com/v1" required>
-          </label>
-        {{end}}
-        <label>
-          New key or token
-          <input type="password" name="secret" maxlength="4096" autocomplete="new-password" required>
-        </label>
-        <button class="button" type="submit">Save credential</button>
-      </form>
-    </section>
   {{end}}
 {{end}}

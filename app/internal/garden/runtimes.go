@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -78,7 +77,7 @@ func configObject(parent map[string]any, key string) map[string]any {
 	return object
 }
 
-func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, model string, pins ...skillRevision) (runtimeLaunch, error) {
+func (s *Store) launch(ctx context.Context, r agentRuntime, model string) (runtimeLaunch, error) {
 	binary, err := resolveBinary(r.Binary)
 	if err != nil {
 		return runtimeLaunch{}, err
@@ -87,20 +86,13 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return runtimeLaunch{}, err
 	}
-	env, err := s.runtimeVariables(project, r.Kind)
-	if err != nil {
-		return runtimeLaunch{}, err
-	}
-	if err = checkRequirements(agentProfile{Runtime: r.Kind, Pinned: pins}, env); err != nil {
-		return runtimeLaunch{}, err
-	}
 	launch := runtimeLaunch{binary: binary, dir: dir, close: func() {}}
 	if r.Kind == "codex" {
 		home := filepath.Join(dir, "home")
 		if err = os.MkdirAll(home, 0700); err != nil {
 			return runtimeLaunch{}, err
 		}
-		launch.env = append(env, "CODEX_HOME="+home, "CODEX_API_KEY=", "OPENAI_API_KEY=")
+		launch.env = []string{"CODEX_HOME=" + home, "CODEX_API_KEY=", "OPENAI_API_KEY="}
 		if r.AuthMode != "api" {
 			return launch, nil
 		}
@@ -129,8 +121,8 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 	if err := rewriteOpenCodeCredentials(config, s.resolveOpenCodeCredential); err != nil {
 		return runtimeLaunch{}, err
 	}
-	launch.env = append(env, "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_CONFIG=", "OPENCODE_CONFIG_DIR=",
-		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"), "OPENCODE_CONFIG_CONTENT={}")
+	launch.env = []string{"OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_CONFIG=", "OPENCODE_CONFIG_DIR=",
+		"XDG_CONFIG_HOME=" + filepath.Join(dir, "config"), "OPENCODE_CONFIG_CONTENT={}"}
 	versionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	version, err := launch.command(versionCtx, "--version").Output()
@@ -180,41 +172,6 @@ func (s *Store) launch(ctx context.Context, r agentRuntime, project Project, mod
 	}
 	launch.env = append(launch.env, "OPENCODE_CONFIG_CONTENT="+string(data))
 	return launch, nil
-}
-
-func (s *Store) runtimeModels(ctx context.Context, r agentRuntime) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	if r.Kind == "codex" && r.AuthMode == "chatgpt" {
-		models, err := s.hostCodexModels(ctx)
-		if err != nil || len(models) > 0 {
-			return models, err
-		}
-	}
-	launch, err := s.launch(ctx, r, Project{}, "")
-	if err != nil {
-		return nil, err
-	}
-	defer launch.close()
-	if r.Kind == "codex" {
-		return codexModels(ctx, launch)
-	}
-	args := []string{"models"}
-	if launch.standalone {
-		args = append(args, "--standalone")
-	}
-	out, err := launch.command(ctx, args...).Output()
-	if err != nil {
-		return nil, errors.New("Could not list OpenCode models. Check the shared configuration and provider credentials.")
-	}
-	var models []string
-	for _, line := range strings.Fields(string(out)) {
-		if _, _, ok := strings.Cut(line, "/"); ok && modelID.MatchString(line) {
-			models = append(models, line)
-		}
-	}
-	sort.Strings(models)
-	return models, nil
 }
 
 func (s *Store) hostCodexModels(ctx context.Context) ([]string, error) {

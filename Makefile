@@ -10,7 +10,7 @@ migrate:
 run:
 	sh scripts/stop-dev.sh
 	$(MAKE) build migrate
-	overmind start -f Procfile
+	overmind start -f Procfile --auto-restart web --can-die host
 
 run-production:
 	overmind start -f Procfile.production

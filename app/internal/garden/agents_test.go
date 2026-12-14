@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestNamedOpenCodeAgentUsesQueuedSettings(t *testing.T) {
@@ -47,11 +46,7 @@ case "$1" in
     ;;
 esac
 `)
-	scheduler, err := NewScheduler(store, "", cli)
-	if err != nil {
-		t.Fatal(err)
-	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +88,7 @@ esac
 		"binary": {cli}, "config": {`{"model":"provider/second","plugin":[]}`},
 	}, 303)
 	if html := request("GET", "/agents/new", nil, 200); !strings.Contains(html, `<select name="runtime" required>`) ||
-		!strings.Contains(html, `<option value="opencode">OpenCode CLI · Garden server</option>`) || strings.Contains(html, `<option value="codex">`) {
+		!strings.Contains(html, `<option value="opencode">OpenCode CLI · No host assigned</option>`) || strings.Contains(html, `<option value="codex">`) {
 		t.Fatal("runtime picker should list the configured runtime")
 	}
 	if err := store.saveRuntime(agentRuntime{Kind: "codex", Binary: cli, AuthMode: "chatgpt", Config: "{}"}); err != nil {
@@ -123,7 +118,7 @@ esac
 		t.Fatal("incorrect variable display")
 	}
 	request("POST", fmt.Sprintf("/projects/%d/agent-env", projectID), url.Values{"agent_env": {"PROJECT_MODEL"}}, 303)
-	if html := request("GET", "/agents/new?runtime=opencode", nil, 200); !strings.Contains(html, "provider/first") ||
+	if html := request("GET", "/agents/new?runtime=opencode", nil, 200); !strings.Contains(html, `name="model"`) ||
 		!strings.Contains(html, `value="OpenCode CLI" readonly`) || !strings.Contains(html, `href="/agents/new">Change runtime</a>`) {
 		t.Fatal("agent form did not identify the selected runtime or render its model catalog")
 	}
@@ -147,54 +142,11 @@ esac
 	p.Set("model", "provider/second")
 	p.Set("prompt", "Changed prompt")
 	request("POST", "/agents/1", p, 303)
-	startScheduler(t, scheduler)
+	startTestHost(t, store, cli)
 	i := waitForIntent(t, store, 1, "complete")
 	if i.Profile.Model != "provider/first" || i.Profile.Prompt != "Original prompt" {
 		t.Fatalf("profile changed after queuing: %+v", i.Profile)
 	}
-}
-
-func TestCodexModelPickerAndChatGPTSignIn(t *testing.T) {
-	store, _ := testStore(t)
-	cli := fakeCLI(t, `
-if [ "$1" = login ]; then exit 1; fi
-[ "$1" = app-server ]
-[ -n "$CODEX_HOME" ]
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
-    *'"method":"account/login/start"'*)
-      echo '{"id":2,"result":{"loginId":"login","authUrl":"https://auth.openai.com/authorize"}}'
-      echo '{"method":"account/login/completed","params":{"loginId":"login","success":true}}'
-      ;;
-    *'"method":"model/list"'*) echo '{"id":2,"result":{"data":[{"model":"model-one"},{"model":"model-two"}],"nextCursor":null}}' ;;
-  esac
-done
-`)
-	r := agentRuntime{Kind: "codex", Binary: cli, AuthMode: "chatgpt", Config: "{}"}
-	if err := store.saveRuntime(r); err != nil {
-		t.Fatal(err)
-	}
-	models, err := store.runtimeModels(context.Background(), r)
-	if err != nil || strings.Join(models, ",") != "model-one,model-two" {
-		t.Fatalf("models = %v, error = %v", models, err)
-	}
-	launch, err := store.launch(context.Background(), r, Project{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var login codexLogin
-	t.Cleanup(login.close)
-	login.start(launch, "chatgpt")
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
-		if status := login.status(); !status.Pending {
-			if status.Status != "Signed in with ChatGPT." || status.URL != "" {
-				t.Fatalf("unexpected login result: %+v", status)
-			}
-			return
-		}
-	}
-	t.Fatal("sign-in did not complete")
 }
 
 func TestCredentialReplacementAndProxy(t *testing.T) {
@@ -214,11 +166,7 @@ func TestCredentialReplacementAndProxy(t *testing.T) {
 	if err := store.saveRuntime(agentRuntime{Kind: "opencode", Binary: "/bin/sh", AuthMode: "provider", Config: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	scheduler, err := NewScheduler(store, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,11 +216,7 @@ func TestOpenCodeConfigImportProtectsInlineCredentials(t *testing.T) {
 	const secret = "fixture-provider-key-private"
 	store, _ := testStore(t)
 	cli := fakeCLI(t, `echo 1.18.31`)
-	scheduler, err := NewScheduler(store, "", cli)
-	if err != nil {
-		t.Fatal(err)
-	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +264,8 @@ func TestOpenCodeConfigImportProtectsInlineCredentials(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("imported credential file must be owner-only")
 	}
-	launch, err := store.launch(context.Background(), r, Project{}, "fixture/demo")
+	r.Binary = cli
+	launch, err := store.launch(context.Background(), r, "fixture/demo")
 	if err != nil {
 		t.Fatal(err)
 	}

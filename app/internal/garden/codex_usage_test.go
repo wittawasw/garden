@@ -51,17 +51,12 @@ fi
 	if _, err := store.db.Exec("UPDATE intents SET agent_profile=? WHERE id=?", profileSnapshot(profile), id); err != nil {
 		t.Fatal(err)
 	}
-	scheduler, err := NewScheduler(store, cli, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("GARDEN_TEST_QUOTA", "1")
+	client, hostID := testHost(t, store, cli)
 	execute := func(want string) {
 		t.Helper()
-		intent, project, attempt, err := store.claim()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := scheduler.execute(context.Background(), intent, project, attempt); err != nil {
+		client.quotaRefresh = time.Time{}
+		if err := client.step(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		saved, err := store.intent(id)
@@ -70,13 +65,10 @@ fi
 		}
 	}
 	execute("queued")
-	if _, err := os.Stat(store.workPath(id)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected preflight to skip worktree creation, stat = %v", err)
-	}
 	if hold, err := store.codexQuotaHold(); err != nil || hold == nil || hold.RetryAt != reset {
 		t.Fatalf("hold = %+v, error = %v", hold, err)
 	}
-	if _, _, _, err := store.claim(); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, _, err := store.claimForHost(hostID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("claim during quota hold = %v", err)
 	}
 	expireHold := func() {
@@ -90,7 +82,7 @@ fi
 	}
 	expireHold()
 	execute("queued")
-	if _, _, _, err := store.claim(); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, _, err := store.claimForHost(hostID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("claim after failed quota recheck = %v", err)
 	}
 	writeQuota(49)
@@ -100,7 +92,7 @@ fi
 	if err != nil || saved.Attempts != 1 {
 		t.Fatalf("intent = %+v, error = %v", saved, err)
 	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +112,22 @@ fi
 		!strings.Contains(res.Body.String(), "25 tokens") || strings.Contains(res.Body.String(), "jobs are on hold") {
 		t.Fatalf("usage page HTTP %d: %s", res.Code, res.Body.String())
 	}
-	fields := url.Values{"csrf": {csrf}, "credit_id": {"selected-reset"}, "attempt": {strings.Repeat("a", 32)}}
+	fields := url.Values{"csrf": {csrf}, "host": {fmt.Sprint(hostID)}, "credit_id": {"selected-reset"}, "attempt": {strings.Repeat("a", 32)}}
 	req = httptest.NewRequest("POST", "/agents/codex/usage/redeem", strings.NewReader(fields.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 	res = httptest.NewRecorder()
 	mux.ServeHTTP(res, req)
-	if res.Code != 303 || res.Header().Get("Location") != "/agents/codex/usage?redemption=reset" {
+	if res.Code != 303 || res.Header().Get("Location") != fmt.Sprintf("/agents/codex/usage?host=%d&redemption=pending", hostID) {
 		t.Fatalf("redeem reset HTTP %d, location %q: %s", res.Code, res.Header().Get("Location"), res.Body.String())
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := client.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, outcome, err := store.hostCodexAccount(hostID); err != nil || outcome != "reset" {
+		t.Fatalf("host redemption outcome = %q: %v", outcome, err)
 	}
 }
 
@@ -141,15 +141,8 @@ echo '{"type":"thread.started","thread_id":"saved-thread"}'
 echo '{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}'
 exit 1
 `)
-	scheduler, err := NewScheduler(store, cli, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	i, p, a, err := store.claim()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := scheduler.execute(context.Background(), i, p, a); err != nil {
+	client, hostID := testHost(t, store, cli)
+	if err := client.step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	attempts, err := store.attempts(id)
@@ -158,11 +151,14 @@ exit 1
 		t.Fatalf("attempts = %+v, error = %v", attempts, err)
 	}
 	other := insertIntent(t, store, repo, "OpenCode job", "opencode", "true")
-	i, _, _, err = store.claim()
+	if _, err := store.db.Exec("INSERT OR IGNORE INTO host_projects(host_id,project_id,repository) SELECT ?,id,path FROM projects", hostID); err != nil {
+		t.Fatal(err)
+	}
+	i, _, _, err := store.claimForHost(hostID)
 	if err != nil || i.ID != other {
 		t.Fatalf("other runtime claim = %+v, error = %v", i, err)
 	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}

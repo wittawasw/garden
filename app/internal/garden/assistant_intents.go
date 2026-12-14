@@ -237,8 +237,5 @@ func (w *Web) queueIntent(ctx context.Context, i Intent, agentID int64, check st
 	if err = changedIntent(res, err); err != nil {
 		return err
 	}
-	if w.scheduler != nil {
-		w.scheduler.notify()
-	}
 	return nil
 }

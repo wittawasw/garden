@@ -47,7 +47,7 @@ func (d viewData) resourcePage() resourcePage {
 			Facts:   []resourceFact{{"Runtime", runtimeLabel(agent.Runtime)}, {"Model", agent.Model}, {"Custom prompt", agent.Prompt}, {"Garden skills", agent.Managed}, {"Other installed skills", agent.Skills}},
 		}
 	case "agent":
-		p := resourcePage{View: "new", Title: "New Agent", Back: resourceLink{"/agents", "Agents"}, Action: agentFormURL(d.AgentEdit), Submit: "Create agent", Disabled: len(d.Models) == 0}
+		p := resourcePage{View: "new", Title: "New Agent", Back: resourceLink{"/agents", "Agents"}, Action: agentFormURL(d.AgentEdit), Submit: "Create agent"}
 		if d.AgentEdit.ID != 0 {
 			p.View, p.Title, p.Submit = "edit", "Edit Agent", "Save agent"
 			p.Back = resourceLink{agentURL(d.AgentEdit.ID), "Agent details"}
@@ -57,13 +57,13 @@ func (d viewData) resourcePage() resourcePage {
 		p := resourcePage{View: "list", Title: "Runtimes", Empty: "No runtimes yet."}
 		for _, runtime := range d.Runtimes {
 			if runtime.Registered {
-				p.Rows = append(p.Rows, resourceRow{runtime.Label, "/runtimes/" + runtime.Kind, "Garden server · " + runtime.Binary, runtimeStatus(runtime)})
+				p.Rows = append(p.Rows, resourceRow{runtime.Label, "/runtimes/" + runtime.Kind, "Shared settings", runtimeStatus(runtime)})
 			} else {
 				p.Primary = resourceLink{"/runtimes/new", "New Runtime"}
 			}
 		}
 		for _, runtime := range d.RegisteredRuntimes {
-			p.Rows = append(p.Rows, resourceRow{runtime.Name, customRuntimeURL(runtime.ID), "Garden server · " + runtime.Executable, "Configured"})
+			p.Rows = append(p.Rows, resourceRow{runtime.Name, customRuntimeURL(runtime.ID), runtime.Executable, "Configured"})
 		}
 		p.Rows = append(p.Rows, d.HostedRuntimes...)
 		return p
@@ -73,7 +73,7 @@ func (d viewData) resourcePage() resourcePage {
 		if !runtime.Registered {
 			primary.Label = "Add runtime"
 		}
-		return resourcePage{View: "details", Title: runtime.Label, Status: runtimeStatus(runtime), Back: resourceLink{"/runtimes", "Runtimes"}, Primary: primary, Facts: []resourceFact{{"Host", "Garden server"}, {"Executable", runtime.Binary}}}
+		return resourcePage{View: "details", Title: runtime.Label, Status: runtimeStatus(runtime), Back: resourceLink{"/runtimes", "Runtimes"}, Primary: primary}
 	case "runtime":
 		runtime := d.Runtime
 		p := resourcePage{View: "new", Title: "Add " + runtime.Label, Back: resourceLink{"/runtimes/new", "New Runtime"}, Action: "/agents/runtimes/" + runtime.Kind, Submit: "Add runtime"}
@@ -88,7 +88,7 @@ func (d viewData) resourcePage() resourcePage {
 		return resourcePage{View: "new", Title: "New Runtime", Back: resourceLink{"/runtimes", "Runtimes"}, Action: "/runtimes", Submit: "Add runtime"}
 	case "custom-runtime":
 		runtime := d.CustomRuntime
-		return resourcePage{View: "details", Title: runtime.Name, Status: "Configured", Back: resourceLink{"/runtimes", "Runtimes"}, Primary: resourceLink{customRuntimeURL(runtime.ID) + "/edit", "Edit"}, Facts: []resourceFact{{"Host", "Garden server"}, {"Executable", runtime.Executable}}}
+		return resourcePage{View: "details", Title: runtime.Name, Status: "Configured", Back: resourceLink{"/runtimes", "Runtimes"}, Primary: resourceLink{customRuntimeURL(runtime.ID) + "/edit", "Edit"}, Facts: []resourceFact{{"Executable", runtime.Executable}}}
 	case "edit-runtime":
 		url := customRuntimeURL(d.CustomRuntime.ID)
 		return resourcePage{View: "edit", Title: "Edit Runtime", Back: resourceLink{url, "Runtime details"}, Action: url, Submit: "Save runtime"}

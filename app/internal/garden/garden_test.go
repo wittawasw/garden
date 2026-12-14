@@ -3,6 +3,7 @@ package garden
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -91,12 +92,83 @@ func waitForIntent(t *testing.T, s *Store, id int64, status string) Intent {
 	return Intent{}
 }
 
-func startScheduler(t *testing.T, s *Scheduler) {
+func testHost(t *testing.T, store *Store, binary string) (*hostClient, int64) {
 	t.Helper()
+	mux := http.NewServeMux()
+	web := &Web{s: store}
+	web.registerHosts(mux)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	token, err := store.issuePairing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = EnrollHost(context.Background(), dir, server.URL, token); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity hostIdentity
+	if err = json.Unmarshal(data, &identity); err != nil {
+		t.Fatal(err)
+	}
+	host := &hostClient{dir: dir, server: identity.Server, key: identity.Key}
+	if err = os.MkdirAll(host.home(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := fakeCLI(t, fmt.Sprintf(`
+case "$1" in
+  --version) echo 2.0.0; exit ;;
+  login) exit 0 ;;
+  app-server)
+    if [ "${GARDEN_TEST_QUOTA:-}" != "1" ]; then exit 1; fi ;;
+esac
+exec %q "$@"
+`, binary))
+	t.Setenv("GARDEN_CODEX", wrapper)
+	t.Setenv("GARDEN_OPENCODE", wrapper)
+	var id int64
+	if err = store.db.QueryRow("SELECT id FROM hosts WHERE identity=?", hashToken(identity.Key)).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	// Keep execution on the real pairing, polling, checkout and result delivery paths.
+	if _, err = store.db.Exec("INSERT INTO host_projects(host_id,project_id,repository) SELECT ?,id,path FROM projects", id); err != nil {
+		t.Fatal(err)
+	}
+	if err = host.step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"codex", "opencode"} {
+		if err = store.toggleHostRuntime(id, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return host, id
+}
+
+func startTestHost(t *testing.T, store *Store, binary string) *hostClient {
+	t.Helper()
+	host, _ := testHost(t, store, binary)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); s.Run(ctx) }()
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			if err := host.step(ctx); err != nil && ctx.Err() == nil {
+				t.Error(err)
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
 	t.Cleanup(func() { cancel(); <-done })
+	return host
 }
 
 func TestSchedulerContinuesUntilIndependentCheckPasses(t *testing.T) {
@@ -118,11 +190,7 @@ esac
 printf '%s\n' '{"type":"thread.started","thread_id":"test-session"}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Checkpoint saved"}}'
 `)
-	scheduler, err := NewScheduler(store, binary, binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startScheduler(t, scheduler)
+	startTestHost(t, store, binary)
 	i := waitForIntent(t, store, id, "complete")
 	if i.Attempts != 2 || i.Checkpoint != "Checkpoint saved" {
 		t.Fatalf("unexpected intent: %+v", i)
@@ -162,11 +230,7 @@ cat >/dev/null
 printf verified > result.txt
 printf '\000\377' > verified.bin
 `)
-	scheduler, err := NewScheduler(store, binary, binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startScheduler(t, scheduler)
+	startTestHost(t, store, binary)
 	if i := waitForIntent(t, store, id, "blocked"); !strings.Contains(i.Reason, "could not apply the verified changes") {
 		t.Fatalf("unexpected blocker: %s", i.Reason)
 	}
@@ -179,7 +243,7 @@ printf '\000\377' > verified.bin
 	if err := os.Remove(result); err != nil {
 		t.Fatal(err)
 	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +276,9 @@ func TestRestartHoldsQueueUntilInterruptedAttemptIsReconciled(t *testing.T) {
 	if _, err := Open(dir); err == nil {
 		t.Fatal("second instance acquired the same data directory")
 	}
-	if i, _, _, err := store.claim(); err != nil || i.ID != first {
-		t.Fatalf("claim = %d, %v", i.ID, err)
+	_, hostID := testHost(t, store, fakeCLI(t, "exit 0"))
+	if _, err := store.db.Exec("INSERT INTO attempts(intent_id,started) VALUES (?,?)", first, time.Now().Unix()); err != nil {
+		t.Fatal(err)
 	}
 	store.Close()
 	reopened, err := Open(dir)
@@ -221,19 +286,15 @@ func TestRestartHoldsQueueUntilInterruptedAttemptIsReconciled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	scheduler, err := NewScheduler(reopened, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	i, err := reopened.intent(first)
 	if err != nil || i.Status != "interrupted" {
 		t.Fatalf("restart = %+v, %v", i, err)
 	}
-	if _, _, _, err = reopened.claim(); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, _, err = reopened.claimForHost(hostID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("interrupted queue released: %v", err)
 	}
 
-	web, err := NewWeb(reopened, scheduler, "garden", "local-password")
+	web, err := NewWeb(reopened, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +309,7 @@ func TestRestartHoldsQueueUntilInterruptedAttemptIsReconciled(t *testing.T) {
 	if result.Code != 303 {
 		t.Fatalf("recover HTTP status %d: %s", result.Code, result.Body.String())
 	}
-	if next, _, _, err := reopened.claim(); err != nil || next.ID != second {
+	if next, _, _, err := reopened.claimForHost(hostID); err != nil || next.ID != second {
 		t.Fatalf("next claim = %d, %v", next.ID, err)
 	}
 }
@@ -262,11 +323,7 @@ func TestOpenCodeStallAndVerifiedStateMutation(t *testing.T) {
 case " $* " in *" --standalone --format json "*) ;; *) exit 71 ;; esac
 printf '%s\n' '{"type":"text","sessionID":"open-session","part":{"text":"Checkpoint from OpenCode"}}'
 `)
-	scheduler, err := NewScheduler(store, binary, binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startScheduler(t, scheduler)
+	startTestHost(t, store, binary)
 	if i := waitForIntent(t, store, stalled, "blocked"); i.Attempts != 1 || !strings.Contains(i.Reason, "no Git changes") {
 		t.Fatalf("unexpected stall: %+v", i)
 	}
@@ -296,11 +353,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 	if id != 1 {
 		t.Fatal("unexpected fixture ID")
 	}
-	scheduler, err := NewScheduler(store, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +430,7 @@ func TestDashboardRendersAndRejectsUnauthenticatedOrForgedActions(t *testing.T) 
 		{"GET", "/runtimes/new?kind=opencode", "", true, 303, "/agents/runtimes/opencode"},
 		{"GET", "/runtimes/new?kind=unknown", "", true, 400, "Choose a runtime type."},
 		{"GET", "/runtimes/codex", "", true, 200, "Setup needed"},
-		{"GET", "/agents/runtimes/codex", "", true, 200, `name="binary"`},
+		{"GET", "/agents/runtimes/codex", "", true, 200, `name="auth_mode"`},
 		{"POST", "/runtimes", "", true, 403, "Invalid form token"},
 		{"POST", "/runtimes", runtimeForm, true, 303, "/runtimes"},
 		{"GET", "/runtimes", "", true, 200, `href="/runtimes/custom/{id}">Team Runtime</a>`},
@@ -494,12 +547,9 @@ cat > /dev/null
 echo partial > partial.txt
 exec sleep 30
 `)
-	scheduler, err := NewScheduler(store, binary, binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startScheduler(t, scheduler)
-	file := filepath.Join(store.workPath(id), "partial.txt")
+	host := startTestHost(t, store, binary)
+	file := filepath.Join(host.attemptDir(1), "checkout", "partial.txt")
+	var err error
 	ready := time.Now().Add(8 * time.Second)
 	for {
 		if _, err = os.Stat(file); err == nil {
@@ -510,7 +560,7 @@ exec sleep 30
 		}
 		time.Sleep(35 * time.Millisecond)
 	}
-	web, err := NewWeb(store, scheduler, "garden", "local-password")
+	web, err := NewWeb(store, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,13 @@
 package garden
 
 import (
-	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,6 +15,7 @@ import (
 type codexUsageView struct {
 	RedemptionNotice             string
 	RedemptionNonce              string
+	HostID                       int64
 	BankedResetDetails           []codexBankedReset
 	BankedResetDetailsIncomplete bool
 	BankedResets                 *int
@@ -30,7 +32,6 @@ func (w *Web) codexUsagePage(rw http.ResponseWriter, r *http.Request, csrf strin
 		return
 	}
 	usage := &data.CodexUsage
-	usage.RedemptionNotice = codexResetNotices[r.URL.Query().Get("redemption")]
 	usage.Days, err = w.s.codexUsageDays()
 	if err != nil {
 		w.fail(rw, err)
@@ -40,41 +41,30 @@ func (w *Web) codexUsagePage(rw http.ResponseWriter, r *http.Request, csrf strin
 	for _, day := range usage.Days {
 		usage.PeakTokens = max(usage.PeakTokens, day.Tokens)
 	}
-	runtime, err := w.s.runtime("codex")
+	host, quota, outcome, err := w.s.hostCodexAccount(idValue(r.URL.Query().Get("host")))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		usage.QuotaNotice = "Register Codex with ChatGPT sign-in to view account quota."
+		usage.QuotaNotice = "ChatGPT quota is available from an online host signed in to Codex."
 	case err != nil:
 		w.fail(rw, err)
 		return
-	case runtime.AuthMode != "chatgpt":
-		usage.QuotaNotice = "API key quota is managed by the API provider."
 	default:
-		launch, err := w.s.launch(r.Context(), runtime, Project{}, "")
-		if err == nil {
-			defer launch.close()
-			var quota codexQuotaResponse
-			quota, err = readCodexQuota(r.Context(), launch)
-			if err == nil {
-				usage.Buckets = quota.buckets()
-				if quota.RateLimitResetCredits != nil {
-					bank := quota.RateLimitResetCredits
-					usage.BankedResets = bank.AvailableCount
-					usage.BankedResetDetails = bank.Credits
-					usage.BankedResetDetailsIncomplete = bank.AvailableCount != nil && len(bank.Credits) < *bank.AvailableCount
-					if len(bank.Credits) > 0 {
-						var nonce [16]byte
-						if _, err := rand.Read(nonce[:]); err != nil {
-							w.fail(rw, err)
-							return
-						}
-						usage.RedemptionNonce = hex.EncodeToString(nonce[:])
-					}
-				}
-			}
+		usage.HostID = host
+		usage.Buckets = quota.buckets()
+		usage.RedemptionNotice = codexResetNotices[outcome]
+		if r.URL.Query().Get("redemption") == "pending" && outcome == "" {
+			usage.RedemptionNotice = "Reset request queued on the host."
 		}
-		if err != nil {
-			usage.QuotaNotice = "ChatGPT quota is unavailable. Check Codex sign-in and CLI version."
+		if bank := quota.RateLimitResetCredits; bank != nil {
+			usage.BankedResets = bank.AvailableCount
+			usage.BankedResetDetails = bank.Credits
+			usage.BankedResetDetailsIncomplete = bank.AvailableCount != nil && len(bank.Credits) < *bank.AvailableCount
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				w.fail(rw, err)
+				return
+			}
+			usage.RedemptionNonce = hex.EncodeToString(nonce[:])
 		}
 	}
 	w.render(rw, 200, data)
@@ -95,35 +85,30 @@ func (w *Web) redeemCodexReset(rw http.ResponseWriter, r *http.Request, _ string
 		http.Error(rw, "Invalid reset selection", http.StatusBadRequest)
 		return
 	}
-	runtime, err := w.s.runtime("codex")
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && runtime.AuthMode != "chatgpt") {
-		http.Error(rw, "Sign in to Codex with ChatGPT to redeem a reset", http.StatusBadRequest)
+	host := idValue(r.PostForm.Get("host"))
+	_, quota, _, err := w.s.hostCodexAccount(host)
+	if host == 0 || errors.Is(err, sql.ErrNoRows) {
+		http.Error(rw, "The Codex host is unavailable", http.StatusConflict)
 		return
 	}
 	if err != nil {
 		w.fail(rw, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	var result struct{ Outcome string }
-	launch, err := w.s.launch(ctx, runtime, Project{}, "")
-	if err == nil {
-		defer launch.close()
-		var rpc *codexRPC
-		rpc, err = openCodexRPC(ctx, launch)
-		if err == nil {
-			defer rpc.close()
-			err = rpc.call("account/rateLimitResetCredit/consume", map[string]string{
-				"creditId":       creditID,
-				"idempotencyKey": hashToken("codex-reset:" + string(nonce) + creditID),
-			}, &result)
-		}
+	if quota.RateLimitResetCredits == nil || !slices.ContainsFunc(quota.RateLimitResetCredits.Credits, func(credit codexBankedReset) bool {
+		return credit.ID == creditID && (credit.ExpiresAt == 0 || credit.ExpiresAt > time.Now().Unix())
+	}) {
+		http.Error(rw, "The selected credit is unavailable", http.StatusConflict)
+		return
 	}
-	if err != nil || codexResetNotices[result.Outcome] == "" {
-		result.Outcome = "failed"
+	key := hashToken("codex-reset:" + string(nonce) + creditID)
+	_, err = w.s.db.Exec(`UPDATE host_codex_accounts SET credit_id=?,request_key=?,outcome=''
+ WHERE host_id=? AND request_key<>? AND (request_key='' OR outcome<>'')`, creditID, key, host, key)
+	if err != nil {
+		w.fail(rw, err)
+		return
 	}
-	http.Redirect(rw, r, "/agents/codex/usage?redemption="+result.Outcome, http.StatusSeeOther)
+	http.Redirect(rw, r, fmt.Sprintf("/agents/codex/usage?host=%d&redemption=pending", host), http.StatusSeeOther)
 }
 
 func (w *Web) releaseCodexQuota(rw http.ResponseWriter, r *http.Request, _ string) {
@@ -131,6 +116,5 @@ func (w *Web) releaseCodexQuota(rw http.ResponseWriter, r *http.Request, _ strin
 		w.fail(rw, err)
 		return
 	}
-	w.scheduler.notify()
 	http.Redirect(rw, r, "/agents/codex/usage", http.StatusSeeOther)
 }

@@ -106,11 +106,7 @@ func TestPullRequestWorkflow(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	scheduler, err := NewScheduler(s, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, err := NewWeb(s, scheduler, "garden", "local-password")
+	w, err := NewWeb(s, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}

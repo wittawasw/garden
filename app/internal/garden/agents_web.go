@@ -1,9 +1,7 @@
 package garden
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -13,9 +11,9 @@ import (
 
 type runtimeView struct {
 	agentRuntime
-	Label, Status, HostNames string
-	Registered               bool
-	Credentials              []credentialInfo
+	Label, HostNames string
+	Registered       bool
+	Credentials      []credentialInfo
 }
 
 func (w *Web) registerAgents(mux *http.ServeMux) {
@@ -23,8 +21,6 @@ func (w *Web) registerAgents(mux *http.ServeMux) {
 	mux.HandleFunc("GET /agents/runtimes/{kind}", w.auth(w.runtimePage))
 	mux.HandleFunc("POST /agents/runtimes/{kind}", w.auth(w.saveRuntime))
 	mux.HandleFunc("POST /agents/runtimes/{kind}/credentials", w.auth(w.saveCredential))
-	mux.HandleFunc("POST /agents/runtimes/codex/sign-in", w.auth(w.signInCodex))
-	mux.HandleFunc("GET /agents/runtimes/codex/sign-in", w.auth(w.codexSignInStatus))
 	mux.HandleFunc("GET /agents/new", w.auth(w.newAgentPage))
 	mux.HandleFunc("POST /agents/new", w.auth(w.saveAgent))
 	mux.HandleFunc("GET /agents/{id}", w.auth(w.agentDetail))
@@ -34,8 +30,6 @@ func (w *Web) registerAgents(mux *http.ServeMux) {
 	mux.HandleFunc("POST /projects/{id}/agent-env", w.auth(w.saveProjectEnv))
 }
 
-func (w *Web) Close() { w.codexLogin.close() }
-
 func (w *Web) runtimeView(kind string) (runtimeView, error) {
 	view := runtimeView{Label: runtimeLabel(kind)}
 	if view.Label == "" {
@@ -43,7 +37,7 @@ func (w *Web) runtimeView(kind string) (runtimeView, error) {
 	}
 	r, err := w.s.runtime(kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		view.agentRuntime = agentRuntime{Kind: kind, Binary: w.scheduler.binary(kind), AuthMode: "chatgpt", Config: "{}"}
+		view.agentRuntime = agentRuntime{Kind: kind, Binary: kind, AuthMode: "chatgpt", Config: "{}"}
 		return view, nil
 	}
 	view.agentRuntime, view.Registered = r, err == nil
@@ -81,12 +75,6 @@ func (w *Web) renderRuntime(rw http.ResponseWriter, r *http.Request, csrf string
 	}
 	if err == nil && d.Runtime.Registered {
 		d.Runtime.Credentials, err = w.s.credentialList(d.Runtime.Kind)
-		if d.Runtime.Kind == "codex" {
-			d.Login = w.codexLogin.status()
-			if d.Runtime.AuthMode == "chatgpt" {
-				d.Runtime.Status = w.codexStatus(r.Context(), d.Runtime.agentRuntime)
-			}
-		}
 	}
 	if err != nil {
 		w.fail(rw, err)
@@ -106,42 +94,14 @@ func (w *Web) runtimePage(rw http.ResponseWriter, r *http.Request, csrf string) 
 	w.renderRuntime(rw, r, csrf, 200, "")
 }
 
-func (w *Web) codexStatus(parent context.Context, r agentRuntime) string {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-	defer cancel()
-	launch, err := w.s.launch(ctx, r, Project{}, "")
-	if err != nil {
-		return "Codex CLI unavailable"
-	}
-	defer launch.close()
-	if err := launch.command(ctx, "login", "status").Run(); err != nil {
-		return "ChatGPT sign-in required"
-	}
-	return "Signed in"
-}
-
 func (w *Web) saveRuntime(rw http.ResponseWriter, r *http.Request, csrf string) {
 	kind := r.PathValue("kind")
 	if runtimeLabel(kind) == "" {
 		http.NotFound(rw, r)
 		return
 	}
-	runtime := agentRuntime{Kind: kind, Binary: strings.TrimSpace(r.PostForm.Get("binary")), AuthMode: "chatgpt", Config: "{}"}
-	resolved, err := resolveBinary(runtime.Binary)
-	if err != nil {
-		var hosted bool
-		lookupErr := w.s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM host_runtimes WHERE kind=? AND enabled)", kind).Scan(&hosted)
-		if lookupErr != nil {
-			w.fail(rw, lookupErr)
-			return
-		}
-		if !hosted || runtime.Binary != kind {
-			w.renderRuntime(rw, r, csrf, 400, err.Error())
-			return
-		}
-	} else {
-		runtime.Binary = resolved
-	}
+	runtime := agentRuntime{Kind: kind, Binary: kind, AuthMode: "chatgpt", Config: "{}"}
+	var err error
 	if kind == "codex" {
 		runtime.AuthMode = r.PostForm.Get("auth_mode")
 		if runtime.AuthMode != "chatgpt" && runtime.AuthMode != "api" {
@@ -209,31 +169,6 @@ func (w *Web) saveCredential(rw http.ResponseWriter, r *http.Request, csrf strin
 	http.Redirect(rw, r, "/agents/runtimes/"+kind+"?saved=credential", 303)
 }
 
-func (w *Web) signInCodex(rw http.ResponseWriter, r *http.Request, _ string) {
-	runtime, err := w.s.runtime("codex")
-	if err != nil {
-		w.fail(rw, err)
-		return
-	}
-	runtime.AuthMode = "chatgpt"
-	launch, err := w.s.launch(r.Context(), runtime, Project{}, "")
-	if err != nil {
-		w.fail(rw, err)
-		return
-	}
-	flow := "chatgpt"
-	if r.PostForm.Get("flow") == "device" {
-		flow = "chatgptDeviceCode"
-	}
-	w.codexLogin.start(launch, flow)
-	http.Redirect(rw, r, "/agents/runtimes/codex", 303)
-}
-
-func (w *Web) codexSignInStatus(rw http.ResponseWriter, _ *http.Request, _ string) {
-	rw.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(rw).Encode(w.codexLogin.status())
-}
-
 func (w *Web) agentForm(r *http.Request, csrf string) (viewData, error) {
 	d, err := w.page("agent", csrf)
 	if err != nil {
@@ -266,13 +201,10 @@ func (w *Web) agentForm(r *http.Request, csrf string) (viewData, error) {
 	if err != nil {
 		return d, err
 	}
-	d.Models, err = w.s.runtimeModels(r.Context(), d.Runtime.agentRuntime)
-	if err != nil {
-		d.Notice = err.Error()
-	} else if len(d.Models) == 0 {
-		d.Notice = "This runtime returned no models."
+	if kind == "codex" {
+		d.Models, err = w.s.hostCodexModels(r.Context())
 	}
-	return d, nil
+	return d, err
 }
 
 func (w *Web) newAgentPage(rw http.ResponseWriter, r *http.Request, csrf string) {
@@ -299,7 +231,7 @@ func (w *Web) newAgentPage(rw http.ResponseWriter, r *http.Request, csrf string)
 		if runtime.Registered {
 			runtime.HostNames = strings.Join(hosts[runtime.Kind], ", ")
 			if runtime.HostNames == "" {
-				runtime.HostNames = "Garden server"
+				runtime.HostNames = "No host assigned"
 			}
 			d.Runtimes = append(d.Runtimes, runtime)
 		}
@@ -347,8 +279,8 @@ func (w *Web) saveAgent(rw http.ResponseWriter, r *http.Request, csrf string) {
 		d.Error = err.Error()
 	case p.Name == "" || len(p.Name) > 120 || len(p.Prompt) > 16000:
 		d.Error = "Enter an agent name of up to 120 bytes and instructions of up to 16,000 bytes."
-	case !d.hasModel():
-		d.Error = "Choose a model from this runtime."
+	case !modelID.MatchString(p.Model):
+		d.Error = "Enter a model ID."
 	}
 	if d.Error != "" {
 		w.render(rw, 400, d)
@@ -359,15 +291,6 @@ func (w *Web) saveAgent(rw http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	}
 	http.Redirect(rw, r, "/agents", 303)
-}
-
-func (d viewData) hasModel() bool {
-	for _, model := range d.Models {
-		if model == d.AgentEdit.Model {
-			return true
-		}
-	}
-	return false
 }
 
 func (w *Web) archiveAgent(rw http.ResponseWriter, r *http.Request, _ string) {

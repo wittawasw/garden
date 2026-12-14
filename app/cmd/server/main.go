@@ -44,15 +44,10 @@ func run() error {
 		return err
 	}
 	defer store.Close()
-	scheduler, err := garden.NewScheduler(store, env("GARDEN_CODEX", "codex"), env("GARDEN_OPENCODE", "opencode"))
+	web, err := garden.NewWeb(store, env("GARDEN_USERNAME", ""), env("GARDEN_PASSWORD", ""))
 	if err != nil {
 		return err
 	}
-	web, err := garden.NewWeb(store, scheduler, env("GARDEN_USERNAME", ""), env("GARDEN_PASSWORD", ""))
-	if err != nil {
-		return err
-	}
-	defer web.Close()
 	if err = web.ConfigureGitHubApp(env("GARDEN_GITHUB_APP_ID", ""), env("GARDEN_GITHUB_INSTALLATION_ID", ""), env("GARDEN_GITHUB_PRIVATE_KEY_FILE", ""), env("GARDEN_GITHUB_WEBHOOK_SECRET", "")); err != nil {
 		return err
 	}
@@ -72,8 +67,6 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	done := make(chan struct{})
-	go func() { defer close(done); scheduler.Run(ctx) }()
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- srv.Serve(ln) }()
 	log.Printf("Garden listening at http://%s", ln.Addr())
@@ -92,6 +85,5 @@ func run() error {
 			err = nil
 		}
 	}
-	<-done
 	return err
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -68,11 +69,22 @@ esac
 	h := hosts[0].ID
 	repo := repository(t)
 	intent := insertIntent(t, s, repo, "Host smoke", "codex", "test -s host.txt")
+	if err = s.toggleHostRuntime(h, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	unassigned, err := s.intent(intent)
+	if err != nil || unassigned.Status != "queued" || unassigned.Attempts != 0 {
+		t.Fatalf("unassigned intent: %+v %v", unassigned, err)
+	}
+	if err = s.toggleHostRuntime(h, "codex"); err != nil {
+		t.Fatal(err)
+	}
 	_, err = s.db.Exec("INSERT INTO host_projects(host_id,project_id,repository) SELECT ?,project_id,? FROM intents WHERE id=?", h, repo, intent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err = s.claim(); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, _, err = s.claimForHost(0); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("local claim took host work: %v", err)
 	}
 	poll()
@@ -106,15 +118,10 @@ func assertHostRuntimePages(t *testing.T, s *Store, hostID int64, hostName strin
 	if _, err := s.db.Exec("UPDATE ai_runtimes SET binary=? WHERE kind='codex'", filepath.Join(t.TempDir(), "server-codex-missing")); err != nil {
 		t.Fatal(err)
 	}
-	scheduler, err := NewScheduler(s, "", "")
+	web, err := NewWeb(s, "garden", "local-password")
 	if err != nil {
 		t.Fatal(err)
 	}
-	web, err := NewWeb(s, scheduler, "garden", "local-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(web.Close)
 	mux, cookie, csrf := loginTest(t, web)
 	profile, err := scanProfile(s.db.QueryRow("SELECT " + profileFields + " FROM ai_agents WHERE runtime='codex'"))
 	if err != nil {
@@ -128,7 +135,7 @@ func assertHostRuntimePages(t *testing.T, s *Store, hostID int64, hostName strin
 	runtimeURL := "/hosts/" + strconv.FormatInt(hostID, 10) + "#runtime-codex"
 	if res.Code != 200 || !strings.Contains(res.Body.String(), runtimeURL) ||
 		!strings.Contains(res.Body.String(), hostName+" · codex-test") ||
-		!strings.Contains(res.Body.String(), "Garden server · ") {
+		strings.Contains(res.Body.String(), "Garden server · ") {
 		t.Fatalf("runtime list returned HTTP %d without the runtime hosts", res.Code)
 	}
 
@@ -247,5 +254,74 @@ done`))
 	h, err = s.listHosts()
 	if err != nil || h[0].LoginStatus != "Signed in with ChatGPT." || h[0].LoginCode != "" {
 		t.Fatalf("unexpected completed login: %v %v", h, err)
+	}
+}
+
+func TestHostFinishesAndRedeliversAfterServerOutage(t *testing.T) {
+	store, _ := testStore(t)
+	repo := repository(t)
+	intent := insertIntent(t, store, repo, "Survive server outage", "codex", "test -s completed.txt")
+	release := filepath.Join(t.TempDir(), "release")
+	binary := fakeCLI(t, `
+		while [ ! -f "$GARDEN_TEST_RELEASE" ]; do sleep 0.05; done
+		printf 'completed\n' > completed.txt
+	`)
+	t.Setenv("GARDEN_TEST_RELEASE", release)
+	client, _ := testHost(t, store, binary)
+	web := &Web{s: store}
+	mux := http.NewServeMux()
+	web.registerHosts(mux)
+	var outage atomic.Bool
+	pollFailed := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if outage.Load() {
+			if r.URL.Path == "/host-api/poll" {
+				select {
+				case pollFailed <- struct{}{}:
+				default:
+				}
+			}
+			http.Error(w, "Server restarting", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+		if r.URL.Path == "/host-api/poll" {
+			outage.Store(true)
+		}
+	}))
+	defer server.Close()
+	client.server = server.URL
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- client.step(ctx) }()
+
+	select {
+	case <-pollFailed:
+	case <-ctx.Done():
+		t.Fatal("host did not poll during the outage")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		var rejected hostHTTPError
+		if !errors.As(err, &rejected) || rejected.status != http.StatusServiceUnavailable {
+			t.Fatalf("expected result delivery to fail during the outage: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("host failed to finish the attempt during the outage")
+	}
+	outage.Store(false)
+	if err := client.step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.intent(intent)
+	if err != nil || saved.Status != "complete" || saved.Attempts != 1 {
+		t.Fatalf("expected one completed attempt after reconnect: %+v, %v", saved, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(repo, "completed.txt")); err != nil || string(data) != "completed\n" {
+		t.Fatalf("result was not integrated: %q, %v", data, err)
 	}
 }

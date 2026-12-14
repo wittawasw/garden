@@ -19,6 +19,7 @@ import (
 
 type hostJob struct {
 	PublishRepo               string
+	RecheckQuota              bool
 	Setup                     string
 	Attempt, Intent, Project  int64
 	Repository, Base, Session string
@@ -34,6 +35,7 @@ type hostOutcome struct {
 	Base, Session, Log, Error, Tree string
 	Patch                           []byte
 	Passed, Changed                 bool
+	Quota                           *codexHold
 }
 
 const hostPatchLimit = 24 << 20
@@ -157,6 +159,13 @@ func (s *Store) prepareHostJob(ctx context.Context, host int64, i Intent, p Proj
 		if err != nil {
 			return nil, err
 		}
+	}
+	if i.Agent == "codex" && j.Runtime.AuthMode == "chatgpt" {
+		hold, err := s.codexQuotaHold()
+		if err != nil {
+			return nil, err
+		}
+		j.RecheckQuota = hold != nil
 	}
 	if i.Agent == "codex" && j.Runtime.AuthMode == "api" {
 		c, e := s.credential("codex", "openai")
@@ -283,9 +292,16 @@ func (w *Web) hostResult(rw http.ResponseWriter, r *http.Request, id int64) {
 	}
 	reason := result.Error
 	stateName := "blocked"
-	due := int64(0)
 	if err != nil {
 		reason = err.Error()
+	} else if reason != "" && parsed.blocked == "" && (parsed.transient || parsed.missingSession) {
+		if parsed.missingSession {
+			a.Session = ""
+		}
+		if i.Attempts < i.Budget {
+			stateName = "queued"
+			reason = "Agent could not finish. Waiting to retry."
+		}
 	} else if reason == "" {
 		switch {
 		case parsed.blocked != "":
@@ -296,15 +312,23 @@ func (w *Web) hostResult(rw http.ResponseWriter, r *http.Request, id int64) {
 		case result.Changed && i.Attempts < i.Budget:
 			stateName = "queued"
 			reason = "Host acceptance failed. Another attempt is scheduled."
-			due = time.Now().Add(time.Second).Unix()
+		case !result.Changed:
+			reason = "The check failed and this attempt made no Git changes. Add a checkpoint before resuming."
 		default:
-			reason = "Host acceptance check failed."
+			reason = "Attempt budget exhausted without passing the acceptance check."
 		}
 	}
 	a.Head, a.Tree, a.Diff = state.head, state.tree, state.diff
 	a.Status = stateName
-	if stateName == "queued" {
+	due := int64(0)
+	if err == nil && i.Agent == "codex" && result.Quota != nil {
+		a.codexHold = &codexHold{RetryAt: result.Quota.RetryAt, Model: i.Profile.Model}
+		a.Status, stateName, reason = "quota", "queued", "Waiting for Codex quota. See Codex Usage for queue status."
+	} else if stateName == "queued" {
 		a.Status = "retry"
+		due = time.Now().Add(time.Duration(1<<min(i.Attempts, 6)) * time.Second).Unix()
+		tail, _ := readTail(w.s.logPath(a.ID), 2500)
+		a.Summary = clip(strings.TrimSpace(a.Summary+"\n\nLatest acceptance output:\n"+tail), 5000)
 	}
 	integrate := func() error { return integrateTree(r.Context(), path, i.Base, state.tree) }
 	var publishing bool

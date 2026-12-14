@@ -455,6 +455,9 @@
       {{break}}
     {{end}}
   {{end}}
+  {{if .WaitingForHost}}
+    <p class="callout">Waiting for a ready runtime on an assigned <a href="/hosts">host</a>.</p>
+  {{end}}
   {{if $i.Reason}}
     <p class="callout{{if or (eq $i.Status "blocked") (eq $i.Status "interrupted")}} alert{{end}}">{{$i.Reason}}</p>
   {{end}}

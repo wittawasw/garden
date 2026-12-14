@@ -29,6 +29,9 @@ type hostClient struct {
 	models           []string
 	modelsRefresh    time.Time
 	loginStatus      string
+	quota            *codexQuotaResponse
+	quotaRefresh     time.Time
+	redemption       *hostCodexRedemption
 }
 
 func hostServer(raw string) (string, error) {
@@ -61,13 +64,20 @@ func (c *hostClient) post(ctx context.Context, path, key string, body, out any) 
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return fmt.Errorf("Garden %s: %d %s", path, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return hostHTTPError{resp.StatusCode, fmt.Sprintf("Garden %s: %d %s", path, resp.StatusCode, strings.TrimSpace(string(msg)))}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, 128<<20)).Decode(out)
 	}
 	return nil
 }
+
+type hostHTTPError struct {
+	status  int
+	message string
+}
+
+func (e hostHTTPError) Error() string { return e.message }
 
 type hostIdentity struct{ Server, Key string }
 
@@ -132,6 +142,8 @@ func (c *hostClient) report(ctx context.Context, active int64) hostReport {
 		c.checked = time.Time{}
 		c.modelsRefresh = time.Time{}
 		c.models = nil
+		c.quota = nil
+		c.quotaRefresh = time.Time{}
 	}
 	if time.Since(c.checked) > 20*time.Second {
 		c.inventory = nil
@@ -173,9 +185,19 @@ func (c *hostClient) report(ctx context.Context, active int64) hostReport {
 				c.modelsRefresh = time.Now().Add(20 * time.Second)
 			}
 		}
+		if !rt.Ready {
+			c.quota = nil
+			c.quotaRefresh = time.Time{}
+		} else if active == 0 && !login.Pending && time.Now().After(c.quotaRefresh) {
+			quota, err := readCodexQuota(ctx, c.codexLaunch())
+			if err == nil {
+				c.quota = &quota
+			}
+			c.quotaRefresh = time.Now().Add(time.Minute)
+		}
 		rt.Models = c.models
 	}
-	return hostReport{Runtimes: c.inventory, Login: login, Active: active}
+	return hostReport{Runtimes: c.inventory, Login: login, Active: active, Quota: c.quota, Redemption: c.redemption}
 }
 func RunHost(ctx context.Context, dir string, once bool) error {
 	abs, err := filepath.Abs(dir)
@@ -241,6 +263,13 @@ func (c *hostClient) step(ctx context.Context) error {
 	if err := c.post(ctx, "poll", c.key, c.report(ctx, 0), &reply); err != nil {
 		return err
 	}
+	if reply.Reset != nil {
+		c.redemption = &hostCodexRedemption{Key: reply.Reset.Key, Outcome: redeemHostCodexReset(ctx, c.codexLaunch(), *reply.Reset)}
+		c.quota = nil
+		c.quotaRefresh = time.Time{}
+		return nil
+	}
+	c.redemption = nil
 	if reply.Git != nil {
 		return c.handleGit(ctx, *reply.Git)
 	}
@@ -292,11 +321,14 @@ func (c *hostClient) step(ctx context.Context) error {
 				var control hostReply
 				report := c.report(jobCtx, j.Attempt)
 				report.Output, _ = readTail(filepath.Join(c.attemptDir(j.Attempt), "attempt.log"), 32<<10)
-				if err := c.post(jobCtx, "poll", c.key, report, &control); err != nil || control.Stop {
+				err := c.post(jobCtx, "poll", c.key, report, &control)
+				var rejected hostHTTPError
+				revoked := errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized
+				if revoked || (err == nil && control.Stop) {
 					cancel()
 					return
 				}
-				if control.Login {
+				if err == nil && control.Login {
 					c.login.start(c.codexLaunch(), "chatgptDeviceCode")
 				}
 			}
@@ -433,13 +465,29 @@ func (c *hostClient) executeJob(ctx context.Context, j *hostJob, result *hostOut
 		}
 		rt.Config = string(b)
 	}
-	launch, err := s.launch(ctx, rt, Project{}, j.Task.Profile.Model)
+	launch, err := s.launch(ctx, rt, j.Task.Profile.Model)
 	if err != nil {
 		return err
 	}
 	defer launch.close()
+	if rt.Kind == "opencode" {
+		if err := s.installRunSkills(rt.Kind, j.Task.Profile.Pinned); err != nil {
+			return err
+		}
+	}
+	if rt.Kind == "codex" && rt.AuthMode == "chatgpt" {
+		quota, err := readCodexQuota(ctx, launch)
+		if err == nil {
+			result.Quota, _ = quota.hold(time.Now(), j.Task.Profile.Model)
+		} else if j.RecheckQuota && ctx.Err() == nil {
+			result.Quota = &codexHold{RetryAt: time.Now().Add(codexQuotaRecheck).Unix()}
+		}
+		if result.Quota != nil {
+			return nil
+		}
+	}
 	// Pinned skills are referenced by absolute path in the generated prompt.
-	args, input := (&Scheduler{store: &s}).command(j.Task, j.Session, launch.standalone)
+	args, input := agentCommand(&s, j.Task, j.Session, launch.standalone)
 	cmd := exec.CommandContext(ctx, launch.binary, append(launch.options, args...)...)
 	configureProcessGroup(cmd)
 	cmd.Dir = dir
@@ -460,10 +508,21 @@ func (c *hostClient) executeJob(ctx context.Context, j *hostJob, result *hostOut
 	result.Tree = changes.tree
 	result.Patch = []byte(patch)
 	result.Changed = changes.tree != before.tree
+	parsed := readAgentLog(logfile.Name())
+	if rt.Kind == "codex" && parsed.quota && ctx.Err() == nil {
+		result.Quota = &codexHold{}
+		if rt.AuthMode == "chatgpt" {
+			if quota, err := readCodexQuota(ctx, launch); err == nil {
+				if hold, _ := quota.hold(time.Now(), j.Task.Profile.Model); hold != nil {
+					result.Quota = hold
+				}
+			}
+		}
+		return nil
+	}
 	if runErr != nil {
 		return fmt.Errorf("%s failed: %w", rt.Kind, runErr)
 	}
-	parsed := readAgentLog(logfile.Name())
 	if parsed.session != "" {
 		result.Session = parsed.session
 	}

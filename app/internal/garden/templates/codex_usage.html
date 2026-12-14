@@ -2,7 +2,7 @@
   <a href="/runtimes" class="back">Runtimes</a>
   <header class="page-header">
     <h1>Codex Usage</h1>
-    <a class="button" href="/agents/codex/usage">Refresh</a>
+    <a class="button" href="/agents/codex/usage{{with .CodexUsage.HostID}}?host={{.}}{{end}}">Refresh</a>
   </header>
   {{with .CodexUsage.RedemptionNotice}}
     <p class="callout" role="status">{{.}}</p>
@@ -37,6 +37,7 @@
                 {{if .ID}}
                   <form method="post" action="/agents/codex/usage/redeem">
                     <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <input type="hidden" name="host" value="{{$.CodexUsage.HostID}}">
                     <input type="hidden" name="credit_id" value="{{.ID}}">
                     <input type="hidden" name="attempt" value="{{$.CodexUsage.RedemptionNonce}}">
                     <button class="button" type="submit">Redeem reset</button>

@@ -2,6 +2,8 @@ require "securerandom"
 
 class UseUuidv7ForRuntimes < ActiveRecord::Migration[8.0]
   def up
+    return if column_exists?(:runtimes, :legacy_id)
+
     create_table :runtimes_with_uuid, id: false do |t|
       t.text :id, primary_key: true, null: false
       t.integer :legacy_id, limit: 8

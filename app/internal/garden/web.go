@@ -78,17 +78,15 @@ type Web struct {
 	github       githubApp
 	githubCreate sync.Mutex
 	s            *Store
-	scheduler    *Scheduler
 	username     string
 	password     []byte
 	activeChats  sync.Map
 	hostFinish   sync.Mutex
 	picker       sync.Mutex
 	mcpDiscovery sync.Map
-	codexLogin   codexLogin
 }
 
-func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, error) {
+func NewWeb(s *Store, username, password string) (*Web, error) {
 	if strings.TrimSpace(username) == "" || len(password) < 8 || len(password) > 72 {
 		return nil, errors.New("set GARDEN_USERNAME and GARDEN_PASSWORD (8 to 72 bytes)")
 	}
@@ -96,12 +94,12 @@ func NewWeb(s *Store, scheduler *Scheduler, username, password string) (*Web, er
 	if err != nil {
 		return nil, err
 	}
-	return &Web{s: s, scheduler: scheduler, username: username, password: hash}, nil
+	return &Web{s: s, username: username, password: hash}, nil
 }
 
 type viewData struct {
 	ReviewAttempt                                   Attempt
-	GitHubConfigured                                bool
+	GitHubConfigured, WaitingForHost                bool
 	Hosts                                           []hostView
 	HostedRuntimes                                  []resourceRow
 	Host                                            hostView
@@ -534,7 +532,6 @@ func (w *Web) createIntent(rw http.ResponseWriter, r *http.Request, csrf string)
 		return
 	}
 	id, _ := result.LastInsertId()
-	w.scheduler.notify()
 	http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 }
 
@@ -587,6 +584,19 @@ func (w *Web) renderIntent(rw http.ResponseWriter, r *http.Request, csrf string,
 	if err != nil {
 		w.fail(rw, err)
 		return
+	}
+	if d.Intent.Status == "queued" && d.Intent.Reason == "" {
+		var ready bool
+		err = w.s.db.QueryRowContext(r.Context(), `
+ SELECT EXISTS (SELECT 1 FROM host_projects p JOIN hosts h ON h.id=p.host_id
+ JOIN host_runtimes rt ON rt.host_id=h.id AND rt.kind=?
+ WHERE p.project_id=? AND NOT h.revoked AND h.last_seen>? AND rt.enabled AND rt.ready)`,
+			d.Intent.Agent, d.Intent.ProjectID, time.Now().Add(-30*time.Second).Unix()).Scan(&ready)
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		d.WaitingForHost = !ready
 	}
 	if d.Intent.Status == "draft" && d.Intent.Agent == "" {
 		d.Agents, err = w.s.profiles(false)
@@ -703,7 +713,6 @@ func (w *Web) control(rw http.ResponseWriter, r *http.Request, _ string) {
 		http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 		return
 	}
-	w.scheduler.notify()
 	http.Redirect(rw, r, fmt.Sprintf("/intents/%d", id), 303)
 }
 

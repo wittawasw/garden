@@ -85,16 +85,20 @@ func Open(dir string) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
+	if err = s.recoverRuns(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
 func (s *Store) checkSchema() error {
 	var tables int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
- WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns','hosts','host_runtimes','host_pairings','host_projects','host_git_tasks','github_pull_requests')`).Scan(&tables); err != nil {
+ WHERE type = 'table' AND name IN ('projects', 'intents', 'attempts', 'sessions', 'ai_runtimes', 'ai_agents', 'codex_quota_holds', 'runtimes','project_variables','ai_providers','provider_agents','assistant_settings','mcp_resources','assistant_chats','assistant_turns','hosts','host_runtimes','host_pairings','host_projects','host_git_tasks','github_pull_requests','host_codex_accounts')`).Scan(&tables); err != nil {
 		return fmt.Errorf("check Garden database schema: %w", err)
 	}
-	if tables != 21 {
+	if tables != 22 {
 		return errors.New("Garden database schema is incomplete: run make migrate")
 	}
 	return nil
@@ -190,11 +194,10 @@ func (s *Store) recoverRuns() error {
 	return tx.Commit()
 }
 
-func (s *Store) claim() (Intent, Project, Attempt, error) {
-	return s.claimForHost(0)
-}
-
 func (s *Store) claimForHost(host int64) (Intent, Project, Attempt, error) {
+	if host <= 0 {
+		return Intent{}, Project{}, Attempt{}, sql.ErrNoRows
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Intent{}, Project{}, Attempt{}, err
@@ -204,10 +207,9 @@ func (s *Store) claimForHost(host int64) (Intent, Project, Attempt, error) {
 	i, err := readIntent(tx.QueryRow(`SELECT `+intentFields+` FROM intents i JOIN projects p ON p.id=i.project_id
  WHERE i.status='queued' AND i.due<=? AND NOT EXISTS (SELECT 1 FROM intents WHERE status='interrupted')
  AND NOT EXISTS (SELECT 1 FROM codex_quota_holds q WHERE q.runtime=i.agent AND (q.retry_at=0 OR q.retry_at>?))
- AND ((?=0 AND NOT EXISTS (SELECT 1 FROM host_projects hp WHERE hp.project_id=i.project_id))
- OR EXISTS (SELECT 1 FROM host_projects hp JOIN host_runtimes hr ON hr.host_id=hp.host_id
- WHERE hp.project_id=i.project_id AND hp.host_id=? AND hr.kind=i.agent AND hr.enabled AND hr.ready))
- AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now, now, host, host))
+ AND EXISTS (SELECT 1 FROM host_projects hp JOIN host_runtimes hr ON hr.host_id=hp.host_id
+ WHERE hp.project_id=i.project_id AND hp.host_id=? AND hr.kind=i.agent AND hr.enabled AND hr.ready)
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE status='running') ORDER BY i.due,i.id LIMIT 1`, now, now, host))
 	if err != nil {
 		return i, Project{}, Attempt{}, err
 	}
@@ -221,7 +223,7 @@ func (s *Store) claimForHost(host int64) (Intent, Project, Attempt, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return i, p, a, err
 	}
-	result, err := tx.Exec("INSERT INTO attempts(intent_id,started,host_id) VALUES (?,?,NULLIF(?,0))", i.ID, now, host)
+	result, err := tx.Exec("INSERT INTO attempts(intent_id,started,host_id) VALUES (?,?,?)", i.ID, now, host)
 	if err != nil {
 		return i, p, a, err
 	}
@@ -268,7 +270,13 @@ func (s *Store) finish(a Attempt, state, reason, checkpoint string, due int64, i
 		return err
 	}
 	refund := 0
-	if a.codexHold != nil {
+	if a.codexHold == nil && state == "complete" {
+		if _, err = tx.Exec(`DELETE FROM codex_quota_holds WHERE runtime='codex' AND retry_at>0 AND retry_at<=?
+ AND EXISTS (SELECT 1 FROM intents WHERE id=? AND agent='codex')`, time.Now().Unix(), a.IntentID); err != nil {
+			return err
+		}
+	}
+	if a.codexHold != nil && state == "queued" {
 		if _, err = tx.Exec(`INSERT INTO codex_quota_holds(runtime,retry_at,model) VALUES ('codex',?,?)
  ON CONFLICT(runtime) DO UPDATE SET retry_at=excluded.retry_at,model=excluded.model`, a.codexHold.RetryAt, a.codexHold.Model); err != nil {
 			return err

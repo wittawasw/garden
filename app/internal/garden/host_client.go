@@ -227,6 +227,9 @@ func RunHost(ctx context.Context, dir string, once bool) error {
 	}
 	dir = abs
 	data, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("Garden host is not enrolled in %q. Generate a pairing token in Settings → Hosts, then run garden-host enroll --server <URL> --data %q and restart the host", dir, dir)
+	}
 	if err != nil {
 		return err
 	}
